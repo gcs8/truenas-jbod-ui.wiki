@@ -1,22 +1,22 @@
-[Home](Home.md)
+[[Home]]
 
 Getting Started
 
-- [Quick Start](Quick-Start.md)
-- [Troubleshooting](Troubleshooting.md)
+- [[Quick Start|Quick-Start]]
+- [[Troubleshooting]]
 
 Platform Guides
 
-- [TrueNAS CORE Setup](TrueNAS-CORE-Setup.md)
-- [TrueNAS SCALE Setup](TrueNAS-SCALE-Setup.md)
-- [Generic Linux Setup](Generic-Linux-Setup.md)
+- [[TrueNAS CORE Setup|TrueNAS-CORE-Setup]]
+- [[TrueNAS SCALE Setup|TrueNAS-SCALE-Setup]]
+- [[Generic Linux Setup|Generic-Linux-Setup]]
 
 Configuration
 
-- [SSH Setup and Sudo](SSH-Setup-and-Sudo.md)
-- [Profiles and Custom Layouts](Profiles-and-Custom-Layouts.md)
-- [Advanced Configuration](Advanced-Configuration.md)
+- [[SSH Setup and Sudo|SSH-Setup-and-Sudo]]
+- [[Profiles and Custom Layouts|Profiles-and-Custom-Layouts]]
+- [[Advanced Configuration|Advanced-Configuration]]
 
 Maintainers
 
-- [Publishing the Wiki](Publishing-the-Wiki.md)
+- [[Publishing the Wiki|Publishing-the-Wiki]]

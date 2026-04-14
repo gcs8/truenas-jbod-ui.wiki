@@ -10,30 +10,30 @@ The goal is simple:
 
 If you are new here, start with:
 
-- [Quick Start](Quick-Start.md)
+- [[Quick Start|Quick-Start]]
 
 If you already know what kind of host you are targeting, jump to:
 
-- [TrueNAS CORE Setup](TrueNAS-CORE-Setup.md)
-- [TrueNAS SCALE Setup](TrueNAS-SCALE-Setup.md)
-- [Generic Linux Setup](Generic-Linux-Setup.md)
+- [[TrueNAS CORE Setup|TrueNAS-CORE-Setup]]
+- [[TrueNAS SCALE Setup|TrueNAS-SCALE-Setup]]
+- [[Generic Linux Setup|Generic-Linux-Setup]]
 
 If you want to control what the enclosure looks like, use:
 
-- [Profiles and Custom Layouts](Profiles-and-Custom-Layouts.md)
+- [[Profiles and Custom Layouts|Profiles-and-Custom-Layouts]]
 
 If you want to really tune things, use:
 
-- [Advanced Configuration](Advanced-Configuration.md)
-- [SSH Setup and Sudo](SSH-Setup-and-Sudo.md)
+- [[Advanced Configuration|Advanced-Configuration]]
+- [[SSH Setup and Sudo|SSH-Setup-and-Sudo]]
 
 If something is wrong, use:
 
-- [Troubleshooting](Troubleshooting.md)
+- [[Troubleshooting]]
 
 If you are maintaining the GitHub wiki itself, use:
 
-- [Publishing the Wiki](Publishing-the-Wiki.md)
+- [[Publishing the Wiki|Publishing-the-Wiki]]
 
 ## What This App Does
 

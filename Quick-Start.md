@@ -87,7 +87,7 @@ The app works in API-only mode, but SSH can add:
 
 Use these pages when you are ready:
 
-- [SSH Setup and Sudo](SSH-Setup-and-Sudo.md)
-- [TrueNAS CORE Setup](TrueNAS-CORE-Setup.md)
-- [TrueNAS SCALE Setup](TrueNAS-SCALE-Setup.md)
-- [Generic Linux Setup](Generic-Linux-Setup.md)
+- [[SSH Setup and Sudo|SSH-Setup-and-Sudo]]
+- [[TrueNAS CORE Setup|TrueNAS-CORE-Setup]]
+- [[TrueNAS SCALE Setup|TrueNAS-SCALE-Setup]]
+- [[Generic Linux Setup|Generic-Linux-Setup]]
