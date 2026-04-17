@@ -26,6 +26,7 @@ If you want to control what the enclosure looks like, use:
 If you want to really tune things, use:
 
 - [[Advanced Configuration|Advanced-Configuration]]
+- [[History and Snapshot Export|History-and-Snapshot-Export]]
 - [[SSH Setup and Sudo|SSH-Setup-and-Sudo]]
 
 If something is wrong, use:
@@ -71,8 +72,22 @@ It gives you:
 
 ## Current Direction
 
-- `0.4.0` is the chassis/profile release
-- `0.5.0` ships first-pass OSNexus Quantastor support
-- `0.6.0` ships UniFi UNVR-family support plus safer SSH/API defaults
-- next work is focused on hardening, polish, and whatever validated hardware
-  comes after the current platform set
+- `0.4.0` shipped the chassis/profile release
+- `0.5.0` shipped first-pass OSNexus Quantastor support
+- `0.6.0` shipped UniFi UNVR-family support plus safer SSH/API defaults
+- `0.7.0` shipped layout polish, better topology wording, refreshed
+  screenshots, and release cleanup for the current validated platform set
+- `0.8.0` adds the optional history sidecar, the wide slot-history drawer in
+  the main UI, and frozen offline snapshot export
+
+## Visual Walkthrough
+
+If you learn better by seeing the flow first, start here:
+
+- [[History and Snapshot Export|History-and-Snapshot-Export]]
+
+That page shows:
+
+- the live history drawer on a populated slot
+- the export snapshot dialog with live size estimates
+- the frozen offline snapshot HTML after export

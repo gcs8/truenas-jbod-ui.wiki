@@ -15,6 +15,8 @@ Copy the page set in:
 
 ```bash
 cp wiki/*.md repo-wiki/
+mkdir -p repo-wiki/images
+cp wiki/images/* repo-wiki/images/
 ```
 
 Commit and push:
@@ -29,6 +31,7 @@ git push
 ## Recommended Maintainer Workflow
 
 - treat the repo `wiki/` folder as the source of truth
+- treat `wiki/images/` as the source of truth for wiki-embedded screenshots
 - review changes in normal PRs
 - publish to GitHub Wiki after the docs look right
 
@@ -38,3 +41,7 @@ git push
 - after a new platform guide lands
 - after a profile system change
 - after a setup flow becomes simpler or safer
+
+For the full repo release flow, use:
+
+- [`docs/RELEASE_CHECKLIST.md`](../docs/RELEASE_CHECKLIST.md)
