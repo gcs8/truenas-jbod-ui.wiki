@@ -78,10 +78,9 @@ It gives you:
 - `0.10.0` shipped the admin sidecar, the grouped storage-view setup flow,
   broader in-repo/wiki release documentation, and the first public
   storage-view history/export walkthrough
-- the current `0.11.0-dev` branch adds Quantastor HA-node modeling,
-  inventory-bound storage-view parity for history and SMART detail, and the
-  admin maintenance actions for purging or adopting saved history after system
-  deletes or renames
+- `0.11.0` ships Quantastor HA-node modeling, inventory-bound storage-view
+  parity for history and SMART detail, and the admin maintenance actions for
+  purging or adopting saved history after system deletes or renames
 
 ## Visual Walkthrough
 
