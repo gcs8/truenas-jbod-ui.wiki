@@ -1,8 +1,14 @@
 # Public Demo Site
 
-This is the planning page for a future public, interactive demo.
+This page tracks the public, interactive demo.
 
-It is not live yet.
+A static demo artifact now exists in the source tree as `public-demo/index.html`.
+The repo also has a GitHub Pages workflow that publishes the checked-in
+`public-demo/` directory after static artifact checks pass.
+
+Public demo:
+
+- https://gcs8.github.io/truenas-jbod-ui/
 
 For the broader comparison between public demo, local demo seed, offline
 snapshot, debug bundle, and full backup, see
@@ -31,7 +37,7 @@ The first useful demo should let someone explore the operator experience without
 owning the same hardware:
 
 - a static web page hosted from the project repository
-- one or more scrubbed sample systems
+- one or more scrubbed or live-derived sample systems
 - physical enclosure rendering
 - slot details
 - storage views
@@ -55,15 +61,51 @@ with sample data and a site-shaped entry point.
 - not a place for real serial numbers, hostnames, SSH keys, API keys, TLS trust
   bundles, or history databases
 
-## Possible First Version
+## Current Foundation
 
-1. Generate or hand-curate a synthetic demo fixture.
-2. Build a static page that loads that fixture in the browser.
-3. Reuse the normal enclosure, slot detail, storage-view, and heat-map
-   interaction patterns where practical.
-4. Hide or disable live-only controls.
-5. Publish the static output with GitHub Pages after the fixture is scrubbed and
-   deterministic.
+The first `0.19.0-dev` foundation uses the existing offline snapshot exporter
+instead of a separate demo viewer.
+
+It includes:
+
+- `scripts/build_public_demo.py`
+- `public-demo/index.html`
+- live-derived `TN Core` data shaped like the Supermicro CSE-946 top-loader
+- one 60-bay live enclosure snapshot
+- saved/virtual `4x NVMe Carrier Card` and `Boot SATADOMs` storage views
+- CORE-shaped pool topology with data `raidz2` groups, `spare-1`, `mirror-8`
+  special members, and matching empty bays
+- scrubbed SMART summaries and a 7-day real-history window
+- no bay selected on first load, so visitors start from the whole enclosure
+- critical serial, SAS, NAA, and persistent IDs scrambled consistently across
+  the sample
+- snapshot-mode UI behavior, so setup/export actions are absent and live
+  refresh is disabled
+
+Local build/check commands:
+
+```powershell
+python scripts/build_public_demo.py --output public-demo/index.html
+python scripts/build_public_demo.py --output public-demo/index.html --check
+python scripts/check_public_demo_artifact.py public-demo
+```
+
+GitHub-hosted runners do not rebuild the demo from live source data. The Pages
+workflow smoke-tests the checked-in artifact by setting
+`PUBLIC_DEMO_ARTIFACT=public-demo/index.html`, runs the publishability checker,
+uploads `public-demo/`, and deploys it through GitHub Pages on `main` or manual
+workflow dispatch.
+
+## Published Version
+
+1. The local build script generates `public-demo/index.html` from scrubbed
+   live-derived TN Core source data.
+2. The checked-in artifact loads directly in the browser and reuses the normal
+   enclosure, slot detail, storage-view, and heat-map interaction patterns.
+3. Live-only controls are hidden or disabled by snapshot mode.
+4. `.github/workflows/publish-public-demo.yml` checks the artifact, runs the
+   static Playwright smoke, uploads `public-demo/`, and deploys with GitHub
+   Pages.
 
 Later, a local `Import demo snapshot` path could let people load a scrubbed
 demo fixture in browser memory. That should stay separate from admin full
@@ -71,11 +113,10 @@ backup restore, which is a real local-stack maintenance workflow.
 
 ## Tracking
 
-This is a `0.19.0-dev` follow-up candidate.
+This is now active `0.19.0-dev` work.
 
-A `0.18.1` patch would only make sense if we intentionally want a docs-only
-tracking release. The shipped `0.18.0` image does not need a runtime patch just
-because this planning page exists.
+The Pages publication workflow and public link are now in the source tree. The
+shipped `0.18.0` image does not need a runtime patch for this foundation.
 
 ## Related Pages
 
