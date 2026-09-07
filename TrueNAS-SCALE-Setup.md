@@ -44,7 +44,6 @@ ssh:
   host: scale.example.local
   user: jbodmap
   key_path: /run/ssh/id_truenas
-  known_hosts_path: /app/data/known_hosts
   strict_host_key_checking: true
   commands:
     - /usr/sbin/zpool status -gP
@@ -59,22 +58,18 @@ ssh:
 `smartctl` does not need to live in the standing command list. The app runs it
 on demand for the selected slot.
 
+The app also reads the Linux enclosure-driver slot bindings from
+`/sys/class/enclosure` automatically. That probe needs no sudo and no standing
+command entry, and it is what keeps slot mapping working for SATA drives behind
+expanders whose AES pages report one shared SAS address for every bay.
+
 ## 4. Required SCALE Sudo Access
 
-The important pattern is:
-
-```text
-/usr/bin/sg_ses
-/usr/sbin/smartctl
-```
-
-The app has been validated with narrow rules for:
-
-- `sg_ses -p aes`
-- `sg_ses -p ec`
-- `sg_ses --dev-slot-num=... --set=ident`
-- `sg_ses --dev-slot-num=... --clear=ident`
-- `smartctl -x -j /dev/<disk>`
+Use the complete generated SCALE policy in
+[[SSH Setup and Sudo|SSH-Setup-and-Sudo]]. It matches the current bootstrap and includes bounded
+rules for `sg_ses -p aes`, `sg_ses -p ec`, `sg_ses --join --filter`, identify
+on/off, both supported `smartctl` paths and forms, and the middleware disk-sync
+job poll. Do not build a partial file from only the commands below.
 
 ## 5. Example SCALE Multi-System Config
 
@@ -96,7 +91,6 @@ systems:
       host: scale.example.local
       user: jbodmap
       key_path: /run/ssh/id_truenas
-      known_hosts_path: /app/data/known_hosts
       strict_host_key_checking: true
       commands:
         - /usr/sbin/zpool status -gP
@@ -123,4 +117,5 @@ even better because:
 
 - Some tested SCALE systems expose useful disk and pool data but no usable enclosure rows through the middleware API.
 - That is why the app leans on Linux SES access over SSH for first-pass SCALE slot mapping.
+- If both middleware enclosure methods fail, the app marks the API source degraded but keeps fresh disk, pool, temperature, and SMART data. It also keeps the last trusted enclosure topology when one is cached. A failed query never replaces that topology with a blank shelf.
 - Advisory non-zero `smartctl` exit codes are normal on some disks; the app already tolerates that when the output is still valid.

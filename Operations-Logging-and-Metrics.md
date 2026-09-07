@@ -37,7 +37,7 @@ If you pin a tag:
 Example:
 
 ```dotenv
-JBOD_UI_IMAGE=ghcr.io/gcs8/truenas-jbod-ui:v0.18.0
+JBOD_UI_IMAGE=ghcr.io/gcs8/truenas-jbod-ui:v0.22.2
 ```
 
 ```bash
@@ -91,6 +91,33 @@ LOG_FORMAT=json
 
 The default text format is easier for quick local reads.
 
+### Request correlation
+
+The UI, history sidecar, and admin sidecar generate a fresh 32-character
+lowercase hexadecimal request ID for every inbound HTTP request. Each response
+returns it in `X-Request-ID`. A caller-supplied value never becomes the current
+service request ID. A valid value can appear as `parent_request_id` so an
+internal call can be followed across services.
+
+Internal UI, history, and admin HTTP clients forward the current server-issued
+ID in `X-Request-ID`. Completion records include only the component, release,
+request ID, optional parent request ID, method, normalized route template,
+status, duration, and exception class. They do not include raw paths, query
+strings, bodies, cookies, authorization headers, user or system identifiers,
+credentials, exception messages, or stack traces. Treat request IDs as
+diagnostic correlation values, not authentication or authorization tokens.
+The raw Uvicorn access log is disabled because it would duplicate these records
+with an unnormalized request target. Uvicorn lifecycle and error logs remain
+enabled. Performance warnings reuse the same request ID and normalized route.
+They omit per-request metadata and stage details; bounded stage timing remains
+available in the response's `Server-Timing` header.
+
+When a request fails with an unhandled exception, a separate `http_request_error`
+record is written at `ERROR` immediately before the completion record. That
+record is the only one that carries a full stack trace, and it carries the same
+request ID, so the traceback can be matched to the `500` response the caller
+received. The completion record stays free of stack traces.
+
 ## Optional Syslog Shipping
 
 If you want the normal `docker compose up -d` path to ship container logs to a
@@ -139,6 +166,41 @@ The first pass includes:
 - build/version info for the running service
 - history-sidecar collector state, tracked-slot counts, and collection-pass
   duration
+- admin backup inspection and import counts and duration
+
+The admin backup metrics are:
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `truenas_jbod_ui_backup_operations_total` | `service`, `operation`, `outcome` | Completed backup inspection and import operations |
+| `truenas_jbod_ui_backup_operation_duration_seconds` | `service`, `operation`, `outcome` | End-to-end operation duration, including bounded request streaming and private cleanup |
+
+Allowed `operation` values: `inspect`, `import`, or `unknown`. Allowed
+`outcome` values: `success`, `rejected`, or `error`. Unknown values fail into
+the bounded `unknown` or `error` buckets. Request IDs never become metric labels.
+Paths, archive names, system identifiers, credentials, request content, and
+exception messages are also excluded from these metrics.
+
+The HTTP request metrics (`truenas_jbod_ui_http_requests_total` and
+`truenas_jbod_ui_http_request_duration_seconds`) bound their `method` label the
+same way. Allowed values are `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`,
+and `OPTIONS`; every other method token, including one an unauthenticated
+client invents, collapses to `other`. The `route` label is the matched route
+template or `unmatched`. The completion log record uses the same bounded
+method value.
+
+The starter alert rules use these bounded history-sidecar gauges. Every gauge
+has only the `service` application label:
+
+| Metric | Meaning |
+| --- | --- |
+| `truenas_jbod_ui_history_collection_interval_seconds` | Configured background collection interval |
+| `truenas_jbod_ui_history_collection_consecutive_failures` | Current consecutive background failure count |
+| `truenas_jbod_ui_history_collection_failure_backoff_seconds` | Retry delay scheduled after the latest failure |
+| `truenas_jbod_ui_history_collection_failure_backoff_max_seconds` | Configured retry-delay cap |
+| `truenas_jbod_ui_history_smart_failure_evidence_disks` | Deduplicated physical disks with SMART or predictive-failure evidence in the latest complete evidence pass |
+| `truenas_jbod_ui_history_max_temperature_celsius` | Maximum disk temperature in the latest complete evidence pass |
+| `truenas_jbod_ui_history_smart_evidence_timestamp_seconds` | Completion time of the evidence pass represented by the SMART and temperature gauges |
 
 Disable the endpoints:
 
@@ -173,6 +235,84 @@ scrape_configs:
       - targets:
           - your-docker-host:8081
 ```
+
+## Starter alert rules
+
+The versioned example rules live at
+`prometheus/rules/truenas-jbod-ui-alerts-v1.yml`. They are starting points, not
+vendor guarantees. Copy the file into your Prometheus configuration, review
+every threshold, and keep your local changes outside the application checkout.
+
+Add the rules file to `prometheus.yml`:
+
+```yaml
+rule_files:
+  - /etc/prometheus/rules/truenas-jbod-ui-alerts-v1.yml
+```
+
+Label only services that must remain available. The admin sidecar normally
+stops when it is not needed, so do not give it the `required` label unless your
+deployment intentionally keeps it running.
+
+```yaml
+scrape_configs:
+  - job_name: truenas-jbod-ui
+    static_configs:
+      - targets:
+          - your-docker-host:8080
+        labels:
+          truenas_jbod_ui_monitor: required
+  - job_name: truenas-jbod-history
+    static_configs:
+      - targets:
+          - your-docker-host:8081
+        labels:
+          truenas_jbod_ui_monitor: required
+```
+
+After copying or changing the rules, validate them and reload Prometheus using
+your normal deployment process:
+
+```bash
+promtool check rules /etc/prometheus/rules/truenas-jbod-ui-alerts-v1.yml
+```
+
+Repository CI verifies PromQL syntax with pinned `promtool` 3.5.0, then checks
+the exact starter thresholds, durations, labels, privacy boundary, and
+documentation contract with
+`python -m unittest tests.test_prometheus_alert_rules -v`.
+
+### Routing ownership
+
+The checked-in rules use `owner: operator-configure`. Replace that value in your
+local copy with the team or route name your Alertmanager configuration expects.
+The application does not choose a paging destination and does not send
+notifications itself. Route by stable labels such as `owner` and `severity`.
+Do not add system IDs, enclosure IDs, slots, serials, device names, private
+addresses, or endpoint labels to notifications.
+
+### Disable or tune a rule
+
+Remove a rule from your local copy to disable it. To tune one, change its
+numeric expression or `for` duration, run `promtool check rules`, and reload
+Prometheus. Keep the checked-in file unchanged so application updates cannot
+overwrite your site policy.
+
+| Alert | Example default | What to review |
+| --- | --- | --- |
+| `TrueNASJBODUIServiceUnavailable` | Required target down for 5 minutes | Which scrape targets carry `truenas_jbod_ui_monitor="required"` and how long maintenance normally lasts |
+| `TrueNASJBODUIHistoryCollectorStale` | No success for two exported collection intervals, then 5 more minutes | `HISTORY_POLL_INTERVAL_SECONDS`, maintenance windows, and scrape delay |
+| `TrueNASJBODUIHistoryCollectionFailures` | Three consecutive failures for 5 minutes | Transient API failures and the failure count your team wants to investigate |
+| `TrueNASJBODUIHistoryBackoffExhausted` | Retry delay reaches `HISTORY_FAILURE_BACKOFF_MAX_SECONDS` for 5 minutes | Your configured backoff cap and escalation policy |
+| `TrueNASJBODUISmartFailureEvidence` | One or more disks with SMART failure or predictive-error evidence for 5 minutes | Platform SMART support and the urgency required for positive evidence |
+| `TrueNASJBODUIHighTemperature` | Maximum observed temperature at or above 55°C for 15 minutes | Drive vendor limits, chassis airflow, ambient temperature, and seasonal baseline |
+
+SMART failure count and maximum temperature have only the `service` label. The
+collector deduplicates live and saved-view references to the same physical disk.
+It updates those gauges only after a complete evidence pass. If a SMART pass is
+partial, the previous complete-pass values and
+`truenas_jbod_ui_history_smart_evidence_timestamp_seconds` remain in place.
+This prevents a missing response from clearing active failure evidence.
 
 ## Grafana Dashboards
 

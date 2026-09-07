@@ -23,6 +23,16 @@ runtime service rather than a dev-only helper.
 Use the same folder you created in [[Quick Start|Quick-Start]], where
 `compose.yaml` and `.env` live.
 
+Before starting the sidecar, read the
+[Admin trust boundary](https://github.com/gcs8/truenas-jbod-ui/blob/main/docs/ADMIN_TRUST_BOUNDARY.md).
+Set `ADMIN_PUBLIC_ORIGIN` to the exact scheme, host, and port shown in the
+browser for the admin UI. The current-main admin service refuses to start when
+the value is missing or malformed. The default network
+mode has no application login and treats every client that can reach port
+`8082` as a trusted operator. The mounted Docker socket gives the sidecar
+host-level container authority. Restrict network reachability to trusted
+operators. Auto-stop limits exposure; it is not authentication.
+
 If the main UI is already running and you only want to add the admin sidecar:
 
 ```bash
@@ -51,13 +61,22 @@ Then open:
 http://your-docker-host:8082
 ```
 
-By default the admin sidecar:
+With the shipped Compose file, the admin sidecar:
 
 - listens on port `8082`
 - auto-stops after `3600` seconds unless you change
   `ADMIN_AUTO_STOP_SECONDS`
 - stays separate from the main UI so the read path can remain standalone if
   you do not want the extra write-capable maintenance surface up all the time
+
+The application default is `0`, which disables auto-stop. A positive integer is the
+number of seconds before shutdown; negative or malformed values are rejected.
+The published Compose files explicitly set the Compose default to `3600`. If you change this
+environment value, recreate the admin container so the process receives it:
+
+```bash
+docker compose --profile admin up -d --force-recreate enclosure-admin
+```
 
 If the admin sidecar is reachable, the main UI on `:8080` also shows a
 `System Setup` button that opens the same page in a new tab.
@@ -147,6 +166,11 @@ Use the SSH section when you want to:
 - generate a fresh Ed25519 keypair
 - review the recommended runtime command list for the target host
 
+Saved SSH commands are hidden when an existing system is loaded. The editor
+shows placeholders rather than returning the command text to the browser. The
+server resolves the saved list only when generating the bootstrap permission
+preview or applying the one-time setup action.
+
 This is especially useful on CORE and SCALE systems where the app can stay
 read-only in the main UI but still use richer SSH detail, LED control, and
 CORE SAS fabric/topology diagnostics.
@@ -178,8 +202,9 @@ can enrich controller-backed disks properly.
 The current workflow is intentionally conservative:
 
 - choose a `.zip` offline bundle or `.vib` from your machine
-- stage it in the admin sidecar temp area under
-  `/tmp/truenas-jbod-ui-host-prep`
+- keep the incoming upload spool under `/app/host-prep`, then stage the package
+  there on the dedicated disk-backed `host-prep-staging` Compose volume; no
+  other shipped service mounts this volume
 - reuse the current saved ESXi SSH host, user, and password-or-key settings
   from the form
 - upload it to the host and run the matching `esxcli software component apply`
@@ -190,6 +215,13 @@ Important guardrails:
 
 - the project does **not** bundle Broadcom or other vendor binaries
 - the temp area is just staging space, not long-term package management
+- on startup, the admin service prunes service-owned staging artifacts stale for 24 hours
+  by default; change `ADMIN_HOST_PREP_STALE_TTL_SECONDS` to choose a different
+  retention window, or set it to `0` to disable automatic pruning
+- aggregate admission defaults to at most 8 retained packages and 2 GiB across
+  restarts; tune `ADMIN_HOST_PREP_MAX_PACKAGES` and `ADMIN_HOST_PREP_MAX_BYTES`
+  for the Docker host, and remove unsafe/unaccountable entries manually rather
+  than expecting the service to delete them to make room
 - this path is for one-time host prep / remediation, not ongoing RAID control
 - if a host only needs BMC-backed inventory, you can still use the `ipmi`
   platform and skip ESXi SSH entirely

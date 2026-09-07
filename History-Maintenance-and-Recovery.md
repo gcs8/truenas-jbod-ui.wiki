@@ -21,7 +21,36 @@ That gives you:
 
 If you are not sure whether to purge or adopt, export first.
 
+## Leftover staging artifact
+
+Segmented rotation recovery names unexpected
+`.<hot-name>.segmented-*.sqlite3` and `.rotation-catalog-*.json` files in its
+unauthenticated staging error. Migration recovery and later-generation
+`--recover` also name every path for an unreferenced `.segment-*.sqlite3`
+temporary artifact. Do not assume migration or rotation owns a file because its
+name matches one of these patterns.
+
+1. Stop or otherwise quiesce the history service and every history writer or
+   maintenance job.
+2. Record the exact path and metadata for each reported file before changing
+   anything.
+3. Inspect the pending activation journal and active `catalog.json`. Prove that
+   each reported file is not journal-referenced and not catalog-selected.
+4. After that proof, remove only the named path. Leave every other hot, catalog,
+   staging, rollback, journal, and segment file untouched.
+5. Rerun dry-run recovery without `--apply`. Review its proposed action before
+   applying recovery.
+
+Never use wildcard deletion in the history directory. If journal or catalog
+membership is unclear, keep the file and stop. Filename, age, or parseable
+contents do not establish ownership.
+
 ## Delete System Vs Delete + Purge History
+
+While segmented history is active, these system-wide delete, purge, and adopt
+actions fail closed. They do not rewrite immutable segments. Use the version-gated
+segmented recovery tools and publish a complete replacement catalog generation
+instead of applying the hot-only maintenance flow to segmented history.
 
 The `Existing Systems` panel gives you two different delete behaviors:
 
@@ -67,7 +96,7 @@ The current first pass is intentionally whole-system-id based:
 
 This is the right tool for cases like:
 
-- `qs-cryostorage` -> `qsosn-ha`
+- `old-system-id` -> `replacement-system-id`
 - lab rebuilds where the appliance identity changed but the chassis history is
   still worth keeping
 

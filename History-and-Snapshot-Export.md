@@ -24,6 +24,31 @@ The history sidecar is optional, but it is a normal supported runtime service,
 not a dev-only helper. If it is unavailable, the live app keeps working and
 snapshot exports still work, but they omit historical samples and events.
 
+## Request And Refresh Boundaries
+
+Bulk history reads require an explicit window from 1 hour through 1 year. The
+service accepts only the six documented history metrics and owns aggregate
+ceilings of 32 scopes, 347 scope-slot targets, 4,096 event rows, 36,000 total
+projected rows, a 64 KiB multi-scope request, and a 24 MiB serialized response.
+Heat-map playback requests events at zero, only the one or two selected metrics,
+and at most 24 samples per metric. The single-slot drawer keeps its separately
+bounded behavior. An unavailable optional sidecar still degrades to unavailable
+history rather than breaking inventory views or exports.
+
+The published history port remains loopback-only by default. If you intentionally
+publish it on a non-loopback address, set `HISTORY_REFRESH_AUTH_MODE=token`,
+configure the exact `HISTORY_PUBLIC_ORIGIN`, and provide
+`HISTORY_REFRESH_TOKEN_FILE` through the secrets overlay (or a privately
+protected `HISTORY_REFRESH_TOKEN`). Direct refresh requests use a strict JSON
+`{"mode":"full"}` and an `Authorization: Bearer ***` header. Never
+put that token in a browser URL or page. Browser operators should use the
+Basic-authenticated main-UI refresh proxy instead.
+
+Full refresh admission has a 900-second server-owned cooldown by default.
+Concurrent refreshes return `409`; a full refresh inside the cooldown returns
+`429` with `Retry-After`. Failed full-refresh attempts also start the cooldown,
+and a process restart resets this in-memory timestamp.
+
 ## Start The Optional History Sidecar
 
 Use the same folder you created in [[Quick Start|Quick-Start]], where
@@ -47,6 +72,40 @@ By default it also keeps:
 If you later mount a separate disk or NFS path for longer-lived copies, point
 `HISTORY_LONG_TERM_BACKUP_DIR` there and keep the short-term local path in
 place.
+
+Long-horizon deployments can use one writable hot database plus immutable
+segments. Configure it only after the offline migration publishes a complete
+catalog:
+
+```dotenv
+HISTORY_SQLITE_PATH=/app/history/history.db
+HISTORY_SEGMENT_CATALOG_PATH=/app/history/segments/catalog.json
+```
+
+Mount the whole history directory into every history/admin/backup container.
+Do not bind-mount only the SQLite file. If the catalog is missing, invalid,
+digest-mismatched, or recovery-pending, history reads fail visibly instead of
+falling back to hot-only data.
+
+Segmented queries merge slot events, raw/hourly/daily metrics, disk-followed
+history, scope history, counts, and summaries across databases. They do not use
+SQLite `ATTACH`. A query selects at most 32 segments and 5,000 rows; broader
+requests fail rather than silently omitting older history.
+
+Migration, recovery, and rollback commands are documented in
+[Segmented history v2](https://github.com/gcs8/truenas-jbod-ui/blob/main/docs/SEGMENTED_HISTORY_V2.md).
+
+The recovery tools packaged by the current `main` source-build image are:
+
+- `/app/scripts/migrate_segmented_history.py`
+- `/app/scripts/rotate_segmented_history.py`
+- `/app/scripts/query_segmented_history.py`
+- `/app/scripts/seal_history_segment.py`
+
+The v0.22.2 published image does not contain these tools. Do not run the
+commands in the current-main runbook against that older image. Build the
+matching current source and use its dev Compose file until a release that
+contains the tools is published.
 
 ## History Sidecar Dashboard
 
@@ -125,6 +184,24 @@ Things to notice:
 
 If you want a different snapshot history range, change the window in the
 History drawer first, then open the export dialog.
+
+### What Redact sensitive IDs changes
+
+When `Redact sensitive IDs` is on, the exporter gives related
+system and enclosure names and IDs stable aliases such as `host-01` and
+`enc-01`. It masks
+serial values to a short suffix and partially masks WWN, SAS, NAA, UUID, GPTID,
+LUN, transport, NGUID, and EUI-64 identifiers. It also masks IPv4 values while
+keeping the last octet and masks canonical, uncompressed IPv6 values while
+keeping the final groups. Configured hostnames are replaced wherever the
+exporter recognizes them.
+
+The current matcher does not cover every free-form value. In particular,
+compressed IPv6 addresses require manual review. The toggle leaves model,
+firmware, capacity, health, metrics, pool names, and other unclassified text in
+the artifact. Review the exported file before sharing it; the toggle is a
+bounded identifier scrub, not a promise that arbitrary text contains no private
+data.
 
 ## What The Offline Snapshot Looks Like
 

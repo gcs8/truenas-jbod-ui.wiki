@@ -11,7 +11,7 @@ different jobs and should not be treated as interchangeable.
 | --- | --- | --- | --- | --- |
 | Public demo site | yes, static Pages workflow | no | no | let visitors explore scrubbed sample data in a static browser page |
 | Demo Builder Seed | yes | yes | synthetic config only | create a local fake system/profile/views for builder testing |
-| Export Snapshot | yes | no after export | yes, but frozen/redacted by export settings | share one offline enclosure or storage-view HTML artifact |
+| Export Snapshot | yes | no after export | yes; `Redact sensitive IDs` applies the bounded alias/mask rules documented in the history guide | share one offline enclosure or storage-view HTML artifact |
 | Debug Bundle | yes | no after export | yes, optionally scrubbed | send support evidence for inspection |
 | Full Backup | yes | yes for restore | yes | restore or migrate app state |
 
@@ -27,6 +27,10 @@ data. Its pool topology follows the validated CORE 60-bay membership pattern,
 including data `raidz2` groups, the spare bay, special mirror members, matching
 empty bays, the `4x NVMe Carrier Card`, and `Boot SATADOMs`. It opens with no
 bay selected and preserves a 7-day history window.
+
+The page labels the committed capture time and artifact app version. GitHub
+Pages deploys that checked-in deterministic artifact unchanged. It does not
+regenerate from live or local history during a release publication.
 
 Public demo:
 

@@ -26,20 +26,21 @@ cd /docker-local/truenas-jbod-ui
 mkdir -p config/ssh data history/backups/long-term logs
 ```
 
-Download the release Compose file:
+Download the v0.22.2 Compose file:
 
 ```bash
 curl -fsSL \
   -o compose.yaml \
-  https://raw.githubusercontent.com/gcs8/truenas-jbod-ui/main/docker-compose.yml
+  https://raw.githubusercontent.com/gcs8/truenas-jbod-ui/v0.22.2/docker-compose.yml
 ```
 
 Create a minimal `.env` for one TrueNAS system:
 
 ```bash
+umask 077
 cat > .env <<'EOF'
 APP_PORT=8080
-JBOD_UI_IMAGE=ghcr.io/gcs8/truenas-jbod-ui:latest
+JBOD_UI_IMAGE=ghcr.io/gcs8/truenas-jbod-ui:v0.22.2
 
 TRUENAS_HOST=https://truenas.example.local
 TRUENAS_API_KEY=replace_me
@@ -48,20 +49,167 @@ TRUENAS_VERIFY_SSL=false
 
 SSH_ENABLED=false
 EOF
+chmod 600 .env
 ```
 
-Then pull and start:
+Pull and start:
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
+This path pairs the v0.22.2 Compose file and image. Do not combine the current
+`main` Compose file with the v0.22.2 image. Use a current `main` source build
+when you need unreleased behavior.
+
 Open:
 
 ```text
 http://your-docker-host:8080
 ```
+
+On current `main`, the default `ADMIN_AUTH_MODE=network` keeps this dashboard
+readable but renders the write controls disabled for mapping, alias, import,
+locator, and LED mutations. To enable operator controls,
+set shared Basic credentials and the exact main-UI origin:
+
+```dotenv
+ADMIN_AUTH_MODE=basic
+ADMIN_AUTH_USERNAME=operator
+ADMIN_AUTH_PASSWORD=replace-with-a-long-random-secret
+APP_PUBLIC_ORIGIN=https://storage-ui.example.local
+```
+
+Basic mode protects persistent and hardware-changing main-UI writes while reads
+remain anonymous. Use HTTPS through a reverse proxy or an encrypted private
+network; Basic credentials are not encrypted by HTTP itself.
+
+Each live page starts signed out. Use its in-page sign-in before a write. The
+browser holds the credentials only in page memory, sends them only to
+same-origin verification and mutation routes, and clears them on reload or
+sign-out. Separate tabs and the dedicated Storage Fabric page require their own
+sign-in. These read-UI policy controls are not in the v0.22.2 image.
+
+## Default non-root runtime on current main
+
+This section applies to a cloned current `main` source tree and its matching dev
+Compose file. It does not apply to the v0.22.2 published pair above. A
+current `main` source build requires the ownership helper before first start.
+
+The base Compose file uses numeric UID/GID `10001:10001` for the UI and history
+services by default, and mounts the UI's configuration read-only. Every service
+uses a read-only image filesystem with a private `/tmp`, drops all capabilities,
+and enables `no-new-privileges`.
+
+History, admin, and one-shot backup route `tempfile` workspaces to their existing
+disk-backed history or backup state mounts. This preserves multi-gigabyte FULL
+backup and restore headroom instead of charging those files to the `/tmp` tmpfs.
+
+The admin sidecar remains explicitly root because it controls the raw Docker
+socket and must preserve file ownership during transactional restores. It adds
+back only `CHOWN` and `FOWNER`, uses the app-data GID as its primary group, and
+can write only the mounted config, data, and history state plus the Docker
+socket. Admin-generated private SSH keys use owner/group-readable mode `0640`
+so the non-root UI can use them. The admin container no longer mounts the app
+log directory. The one-shot backup service keeps its separate `1000:1000`
+primary identity and receives only the supplemental app-data group `10001`.
+
+For an existing current-main source deployment, stop the stack and run the
+ownership helper before first non-root start. Run it once without `--apply`
+first. It inspects only
+the `config` directory inode,
+`config/config.yaml`, `config/ssh/**`, `config/tls/**`, `data/**`,
+`history/**`, and `logs/**`. It deliberately leaves
+`config/backup-secrets/**`, `backups/**`, and `backup-status/**` owned by the
+backup identity. It refuses missing-path symlinks, special files, stale
+replacement artifacts, more than 100,000 entries, or an apply larger than the
+process descriptor budget:
+
+```bash
+docker compose down
+sudo python3 scripts/prepare_nonroot_bind_mounts.py . --uid 10001 --gid 10001
+sudo python3 scripts/prepare_nonroot_bind_mounts.py . --uid 10001 --gid 10001 --apply
+```
+
+Apply opens and inode-checks every selected entry before its first ownership
+change, keeps those descriptors open through verification, and restores the
+original owners and modes if a later change fails. Selected directories become
+`0770`; selected regular files become `0660`. This lets the app identity write
+its runtime state and lets the backup service read selected app data through
+its supplemental group. Backup passphrases remain under the separate backup
+identity with their existing private modes.
+
+Then build and start from that source tree:
+
+```bash
+docker compose -f docker-compose.dev.yml up -d --build
+docker compose -f docker-compose.dev.yml exec enclosure-ui id
+```
+
+`docker-compose.nonroot.yml` remains available so existing immutable-deployment
+chains do not need an immediate file-list change. It now repeats the base
+non-root identity, read-only UI config mount, and backup group, so it is optional
+and has no additional effect.
+
+After any admin-sidecar restore, leave UI/history stopped, rerun the helper
+preflight and apply step, then restart. This is the ownership interlock for
+root-created restored files. If the helper reports that rollback was incomplete,
+do not start any profile; preserve the full backup and inspect the named host
+paths first.
+
+To roll back, use the deployment transaction's retained predecessor Compose and
+image identities. Do not recursively change ownership back unless that reviewed
+predecessor requires it. Keep the pre-migration ownership listing and a full
+encrypted backup until the non-root deployment has passed operator acceptance.
+
+## Optional File-Backed Secrets
+
+The base Compose file keeps `.env` compatibility. For service-scoped secret
+files, download `docker-compose.secrets.yml` from the same release ref as the
+base Compose file and create its ignored source directory:
+
+```bash
+umask 077
+mkdir -p secrets
+$EDITOR secrets/truenas_api_key
+$EDITOR secrets/truenas_api_password
+$EDITOR secrets/ssh_password
+$EDITOR secrets/ssh_sudo_password
+$EDITOR secrets/admin_auth_password
+$EDITOR secrets/history_refresh_token
+chmod 600 secrets/*
+```
+
+Create all six files before applying the overlay. An unused optional secret
+may be an empty private file. Do not set a blank `_FILE` path: that is treated
+as a startup error. The overlay mounts appliance, SSH, admin-auth, and history
+refresh secrets only into the services that consume them: the history refresh token
+reaches UI and history, but not admin or scheduled backup.
+
+Supported variables are `TRUENAS_API_KEY_FILE`,
+`TRUENAS_API_PASSWORD_FILE`, `SSH_PASSWORD_FILE`,
+`SSH_SUDO_PASSWORD_FILE`, `ADMIN_AUTH_PASSWORD_FILE`, and
+`HISTORY_REFRESH_TOKEN_FILE`. A file-backed value
+takes precedence over its direct environment value. The loader rejects
+symlinks, non-regular or group/world-writable files, invalid UTF-8, NUL,
+and values larger than 64 KiB. It preserves whitespace except one final LF or
+CRLF.
+
+Start with both Compose files:
+
+```bash
+docker compose -f compose.yaml -f docker-compose.secrets.yml pull
+docker compose -f compose.yaml -f docker-compose.secrets.yml up -d
+```
+
+This compatibility path applies only to the top-level single-system process
+variables. It does not externalize saved multi-system or BMC credentials from
+`config/config.yaml`. Keep that file and admin-generated backups protected.
+
+To roll back, stop the stack, omit `docker-compose.secrets.yml`, restore the
+matching direct values in `.env`, confirm `chmod 600 .env`, and recreate the
+same profiles. The base Compose file is unchanged by the overlay.
 
 ## What Stays On Your Host
 
@@ -79,7 +227,7 @@ The image is disposable. Your local folder is the part you keep.
 
 Back up this folder, not the container image.
 
-## Pick An Image Tag
+## Pick An Image Reference
 
 For most home labs, start with:
 
@@ -89,10 +237,10 @@ JBOD_UI_IMAGE=ghcr.io/gcs8/truenas-jbod-ui:latest
 
 That tracks the newest published stable image.
 
-If you want slower, more deliberate updates, pin a release:
+If you want slower, more deliberate updates, select a release tag first:
 
 ```dotenv
-JBOD_UI_IMAGE=ghcr.io/gcs8/truenas-jbod-ui:v0.18.0
+JBOD_UI_IMAGE=ghcr.io/gcs8/truenas-jbod-ui:v0.22.2
 ```
 
 Useful tag shapes:
@@ -100,36 +248,143 @@ Useful tag shapes:
 | Tag | Use it when |
 | --- | --- |
 | `latest` | you want the newest stable published image |
-| `v0.18.0` | you want an exact GitHub release tag |
-| `0.18.0` | you want the same stable release without the `v` prefix |
+| `v0.22.2` | you want the image currently labeled with that GitHub release |
+| `0.22.2` | you want the same stable release without the `v` prefix |
 | `dev` | you are testing the current development image and accept churn |
 
-## Update The App
+Every registry tag is a mutable pointer, including `latest`, version tags, and
+`sha-...` tags. Release automation intends version tags to stay stable, but the
+registry can still repoint them. Only a digest reference is immutable:
 
-If you use `latest`:
+```dotenv
+JBOD_UI_IMAGE=ghcr.io/gcs8/truenas-jbod-ui@sha256:<64-hex-digest>
+```
+
+The GHCR publish workflow records this exact reference under **Immutable
+manifest digest** in its job summary. Use that receipt, or resolve and verify the
+tag locally as shown below, before a controlled deployment.
+
+## Update The App By Digest
+
+An image digest does not freeze a Compose file downloaded from `main`. A
+controlled update must bind the image to the **Source revision** from the same
+GHCR workflow receipt. Use the repository's transaction helper instead of
+assembling separate shell snippets.
+
+Download the helper itself from that exact source revision:
 
 ```bash
+set -euo pipefail
 cd /docker-local/truenas-jbod-ui
-docker compose pull
-docker compose up -d
+release_revision='REPLACE_WITH_40_HEX_SOURCE_REVISION'
+printf '%s\n' "$release_revision" | grep -Eq '^[0-9a-f]{40}$'
+test ! -L scripts
+install -d -m 700 scripts
+helper_tmp="$(mktemp scripts/.update-immutable-deployment.XXXXXX)"
+trap 'rm -f "$helper_tmp"' EXIT
+curl -fsSL \
+  -o "$helper_tmp" \
+  "https://raw.githubusercontent.com/gcs8/truenas-jbod-ui/$release_revision/scripts/update_immutable_deployment.py"
+chmod 700 "$helper_tmp"
+python3 "$helper_tmp" --help >/dev/null
+mv -f "$helper_tmp" scripts/update_immutable_deployment.py
+trap - EXIT
 ```
 
-If you pin a release:
-
-1. edit `JBOD_UI_IMAGE` in `.env`
-2. pull the new image
-3. recreate the services
+The update command takes the complete ordered Compose chain, active profiles,
+expected running services, and local health endpoints. This example is for the
+base file plus the non-root overlay with history active:
 
 ```bash
-docker compose pull
-docker compose up -d
+set -euo pipefail
+cd /docker-local/truenas-jbod-ui
+release_revision='REPLACE_WITH_40_HEX_SOURCE_REVISION'
+expected_image='REPLACE_WITH_WORKFLOW_IMMUTABLE_IMAGE'
+candidate_tag='ghcr.io/gcs8/truenas-jbod-ui:v0.22.2'
+python3 scripts/update_immutable_deployment.py update . \
+  --project-name truenas-jbod-ui \
+  --source-revision "$release_revision" \
+  --expected-image "$expected_image" \
+  --candidate-tag "$candidate_tag" \
+  --compose docker-compose.yml=compose.yaml \
+  --compose docker-compose.nonroot.yml=docker-compose.nonroot.yml \
+  --profile history \
+  --service enclosure-ui \
+  --service enclosure-history \
+  --health-url http://127.0.0.1:8080/livez \
+  --health-url http://127.0.0.1:8080/healthz \
+  --health-url http://127.0.0.1:8081/healthz
 ```
 
-See what image is currently on the host:
+Adjust the arguments to match the running deployment exactly:
+
+- list every active tracked Compose file with one ordered `--compose
+  SOURCE=LIVE` argument;
+- pass the live `com.docker.compose.project` value with `--project-name`;
+- list every active profile with `--profile`;
+- list every expected running app service with `--service`;
+- list each enabled loopback health endpoint with `--health-url`.
+
+For example, add `docker-compose.secrets.yml=docker-compose.secrets.yml` when
+the secrets overlay is active. Add `--profile admin`, `--service
+enclosure-admin`, and its loopback health URL only when admin is expected to be
+running through the update. The helper stops before mutation if the declared
+service set differs from Compose's running service set.
+
+The helper then performs one bounded transaction. It:
+
+1. validates the Compose project name, working directory, ordered file chain,
+   and exact running service set against every live container's Compose labels;
+2. records each service's container image ID, immutable GHCR digest, health,
+   and restart count;
+3. requires all declared app services to share one rollback digest;
+4. pulls the moving candidate tag and requires its sole GHCR `RepoDigest` to
+   equal the full immutable image from the workflow receipt;
+5. downloads every declared Compose source from the same exact 40-hex source
+   revision and validates the candidate chain;
+6. writes a private `0700` `.jbod-ui-image-update` directory containing a
+   strict `0600` JSON receipt plus hashed previous and candidate Compose and
+   `.env` bytes;
+7. activates the candidate bytes and digest, then requires the exact service
+   set, image IDs, health, zero restart counts, and health URLs to converge.
+
+The receipt is JSON data, not shell code. The helper rejects symlinks, wrong
+owners or modes, duplicate or extra keys, missing or extra files, hash changes,
+and cardinality mismatches before verify or rollback touches Docker. An existing
+receipt blocks another update so a rerun cannot erase rollback evidence.
+
+### Verify Runtime Convergence
+
+Re-read the private receipt and verify the running deployment again:
 
 ```bash
-docker compose images
+set -euo pipefail
+cd /docker-local/truenas-jbod-ui
+python3 scripts/update_immutable_deployment.py verify .
 ```
+
+Keep `.env` pinned to the full `name@sha256` value. Record the helper's source
+revision, candidate digest, per-service image IDs, health results, and restart
+counts in the release evidence.
+
+### Rollback To The Previous Digest
+
+Any failure after receipt publication triggers automatic rollback. The helper
+restores every prior Compose file, pins `.env` to the recorded previous digest,
+recreates the exact recorded profiles and services, and verifies image IDs,
+health, restart counts, and health URLs before reporting rollback complete.
+
+You can request the same receipt-validated rollback later:
+
+```bash
+set -euo pipefail
+cd /docker-local/truenas-jbod-ui
+python3 scripts/update_immutable_deployment.py rollback .
+```
+
+Keep the receipt through operator acceptance. Before a later update, archive
+the whole `0700` receipt directory outside the deployment directory. Never
+retag or overwrite a failed candidate digest.
 
 ## Main UI
 
@@ -187,10 +442,57 @@ reason to expose it. Use a tunnel, reverse proxy, or set
 Use [[History and Snapshot Export|History-and-Snapshot-Export]] for the visual
 walkthrough.
 
+Automatic history permission repair is **disabled by default**. The sidecar
+does not silently widen `history/`, the SQLite database, or its WAL/SHM files.
+Prefer fixing the host directory's owner and group deliberately. Before a
+migration, stop history and record the current contract:
+
+```bash
+docker compose --profile history stop enclosure-history
+stat -c '%U:%G %a %n' history history/history.db 2>/dev/null || true
+```
+
+If a one-time in-container mode repair is required, set these values in `.env`:
+
+```dotenv
+HISTORY_PERMISSION_REPAIR_ENABLED=true
+HISTORY_SHARED_DIR_MODE=0770
+HISTORY_SHARED_FILE_MODE=0660
+```
+
+Modes use octal digits. Configured modes are not world-writable. Start history, verify
+the recorded paths and `/healthz`, then set
+`HISTORY_PERMISSION_REPAIR_ENABLED=false` and recreate the sidecar so later
+read-only failures remain visible instead of triggering another chmod:
+
+```bash
+docker compose --profile history up -d enclosure-history
+stat -c '%U:%G %a %n' history history/history.db
+curl -fsS http://127.0.0.1:8081/healthz
+```
+
+To **roll back**, stop the sidecar, disable repair, restore the owner/group and
+modes recorded before migration, restore the previous image tag if needed, and
+recreate `enclosure-history`. Do not use `0777` or `0666` as a workaround.
+
 ## Optional Admin Sidecar
 
 Turn on admin when you want guided setup, storage-view editing, backup/restore,
 runtime controls, or the profile builder:
+
+Before starting it, read the
+[Admin trust boundary](https://github.com/gcs8/truenas-jbod-ui/blob/main/docs/ADMIN_TRUST_BOUNDARY.md).
+On current `main`, set `ADMIN_PUBLIC_ORIGIN` to the exact browser origin before
+launch. The admin service refuses to start when it is missing or malformed. The
+default network
+mode has no application login and treats every client that can reach port
+`8082` as a trusted operator. The mounted Docker socket gives the sidecar
+host-level container authority. Restrict network reachability to trusted
+operators. Auto-stop limits exposure; it is not authentication.
+
+The v0.22.2 image predates this startup check. Keep the release-matched v0.22.2
+deployment restricted to trusted operators rather than treating the newer
+origin check as a release feature.
 
 ```bash
 docker compose --profile admin pull
@@ -203,11 +505,22 @@ Open:
 http://your-docker-host:8082
 ```
 
-By default the admin sidecar stops itself after `3600` seconds. Change that in
-`.env` only if you intentionally want a different behavior:
+The application default is `0`, which disables auto-stop. The shipped Compose
+files explicitly set a Compose default of `3600` seconds, so normal Compose
+launches stop the sidecar after one hour. Change that in `.env` only if you
+intend different behavior:
 
 ```dotenv
 ADMIN_AUTO_STOP_SECONDS=3600
+```
+
+`ADMIN_AUTO_STOP_SECONDS=0` disables auto-stop. Positive integers set the
+timeout in seconds; negative or malformed values fail startup validation. After
+changing the environment value, recreate the admin container so its process
+environment is updated:
+
+```bash
+docker compose --profile admin up -d --force-recreate enclosure-admin
 ```
 
 Use [[Admin UI and System Setup|Admin-UI-and-System-Setup]] for the walkthrough.
@@ -298,7 +611,13 @@ git clone https://github.com/gcs8/truenas-jbod-ui.git
 cd truenas-jbod-ui
 cp .env.example .env
 cp config/config.example.yaml config/config.yaml
+```
 
+Edit `.env` before the first start; values in `.env` override matching YAML settings.
+Replace the example connection values there, or remove an environment value when
+you intend `config/config.yaml` to own that setting.
+
+```bash
 docker compose -f docker-compose.dev.yml up -d --build
 docker compose -f docker-compose.dev.yml --profile history up -d --build
 docker compose -f docker-compose.dev.yml --profile admin up -d --build enclosure-admin

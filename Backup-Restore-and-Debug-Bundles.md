@@ -29,7 +29,8 @@ Open the admin sidecar on `:8082` for these workflows.
 
 Use a full backup when you may want to restore the app state later.
 
-The default plaintext scope covers core state:
+Full Backup exports are encrypted by default. Core state can be selected without
+the locked secret-material paths:
 
 - `config/config.yaml`
 - `config/profiles.yaml`
@@ -43,9 +44,169 @@ trust roots:
 - imported TLS trust bundles
 - shared `known_hosts`
 
-Selecting any locked path forces encrypted portable `.7z` export. That keeps
+Selecting any locked path forces encrypted portable `.7z` export. An
+unencrypted export containing unsanitized state is rejected unless the operator
+explicitly sets `ADMIN_ALLOW_PLAINTEXT_BACKUP_EXPORT=true` for a trusted local
+deployment. That override does not make the resulting archive safe to share.
+This keeps
 secret material out of plaintext bundles while still letting the admin import
 path restore those same selected files later.
+
+The admin service supplies the 7z passphrase through a private, bounded terminal
+prompt. It does not place the passphrase in the 7z process arguments or command
+output. Passphrases may include spaces, including trailing spaces, but cannot
+contain carriage returns or line feeds because the 7z prompt is line-oriented.
+
+## Optional scheduled state backups
+
+Scheduled backups use a separate one-shot container. The container has no
+published port, network, or Docker socket. A host timer starts it. The admin
+application default is `0`, while the shipped Compose files set the Compose
+default to `3600` seconds for the separately launched admin sidecar.
+
+The archive suffix depends on the selected groups. A scheduled backup that
+includes `history_db` uses encrypted portable `.7z`, including segmented
+history. A scheduled backup without `history_db` uses the native encrypted
+`.tar.zst.enc` envelope. Retention and bounded restore accept both formats.
+
+Create a private passphrase file under `config/backup-secrets` and make it
+readable only by its owner. The Compose files mount that directory read-only at
+`/run/backup-secrets`. Do not put the passphrase in `.env`, a command, or a unit
+file.
+
+```bash
+BACKUP_UID=$(id -u)
+BACKUP_GID=$(id -g)
+APP_GID=10001
+sudo install -d -o "$BACKUP_UID" -g "$BACKUP_GID" -m 0700 \
+  config/backup-secrets backups backups/scheduled
+sudo install -d -o "$BACKUP_UID" -g "$APP_GID" -m 2750 backup-status
+sudo install -o "$BACKUP_UID" -g "$BACKUP_GID" -m 0600 /dev/null \
+  config/backup-secrets/scheduled-backup-passphrase
+read -rsp 'Scheduled backup passphrase: ' BACKUP_PASSPHRASE
+printf '%s' "$BACKUP_PASSPHRASE" > config/backup-secrets/scheduled-backup-passphrase
+unset BACKUP_PASSPHRASE
+```
+
+Set the complete one-shot runner configuration in the ignored local `.env`:
+
+```dotenv
+BACKUP_UID=1000
+BACKUP_GID=1000
+SCHEDULED_BACKUP_ENABLED=true
+SCHEDULED_BACKUP_DIR=/app/backups/scheduled
+SCHEDULED_BACKUP_STATUS_FILE=/app/backup-status/scheduled-backup.json
+SCHEDULED_BACKUP_RETENTION_COUNT=14
+SCHEDULED_BACKUP_INCLUDED_GROUPS_JSON=["config_file","runtime_overrides_file","profile_file","mapping_file","sas_fabric_alias_file","slot_detail_file","history_db"]
+SCHEDULED_BACKUP_PASSPHRASE_FILE=/run/backup-secrets/scheduled-backup-passphrase
+HISTORY_SEGMENTED_BACKUP_MAX_AGE_SECONDS=129600
+```
+
+Replace `1000` with the numeric values printed by `id -u` and `id -g` above.
+Set `APP_GID` to the numeric app group used by the base Compose file.
+The backup container keeps its host identity and receives `APP_GID` as both an
+explicit validation value and a supplemental group. The setgid `2750` status
+directory makes atomic status replacements inherit that exact group.
+Status files use `0640`, so the non-root UI and history services can read backup
+evidence but cannot alter it. Archives and the passphrase remain private `0600`
+files. Segmented-history publication follows the same least-privilege group
+contract: the segment directory uses exact mode `0750`; segments and `catalog.json` use exact mode `0640`.
+Their owner and group match the hot history database. The non-root app UID owns
+publication; the backup UID reads through its `APP_GID` supplemental group and
+cannot modify those artifacts.
+
+Do not run migration, sealing, rotation, or recovery as host root when the hot
+database belongs to the non-root app UID. The publisher refuses an effective UID
+that does not own the hot database, preventing a root-owned replacement from
+making the history service read-only.
+
+Deployments that already published a `0600` catalog or segments need one bounded,
+quiesced permission repair before the separate backup UID can read them. Run
+`docker compose down`, then verify that the history root, `history.db`,
+`segments/catalog.json`, and the cataloged `segment-*.sqlite3` files are the
+intended directories and regular files. Set the history root owner to
+`APP_UID:APP_GID` with mode `0770`, and set the writable `history.db` owner and
+group to the same identity with mode `0660`. Set the segment directory to mode
+`0750` and only the active catalog and cataloged segment files to mode `0640`.
+Do not recursively relax rollback snapshots, pending journals, or unrelated
+history files. Restart the history service, run a manual FULL backup, and verify
+its status before allowing retention or rotation.
+
+Run one backup manually before enabling a timer:
+
+```bash
+docker compose --profile backup run --rm enclosure-backup
+```
+
+The runner creates private `0600` files in the destination, verifies the copied
+archive through the normal restore preflight, publishes without overwriting an
+existing name, publishes shared-read-only `0640` status under the prepared
+`2750` directory, and prunes only files matching its owned filename contract. It
+uses `.7z` when `history_db` is selected. Without `history_db`, the inner archive
+is the validated system backup format and the `.tar.zst.enc` outer envelope uses
+AES-256-GCM with a per-file salt and nonce. Import either file through the normal
+admin restore path and supply the same passphrase.
+
+The repository includes `deploy/systemd/truenas-jbod-system-backup.service` and
+`.timer`. They assume the Compose project is installed at
+`/opt/truenas-jbod-ui`; adjust `WorkingDirectory`, `ConditionPathExists`, and
+`ReadWritePaths` together if it lives elsewhere. Install and enable them only
+after the manual run and restore test succeed:
+
+```bash
+sudo install -m 0644 deploy/systemd/truenas-jbod-system-backup.service /etc/systemd/system/
+sudo install -m 0644 deploy/systemd/truenas-jbod-system-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now truenas-jbod-system-backup.timer
+systemctl list-timers truenas-jbod-system-backup.timer
+```
+
+The main UI metrics endpoint reads the secret-free durable status file and
+exposes run counts, last success, last failure, age, size, and failure state.
+Metric labels never contain the destination, artifact name, group names, error
+text, or passphrase-file path.
+
+Hot-only history has its own single-SQLite snapshot schedule. Segmented history
+does not use that snapshot because it cannot represent the catalog and immutable
+segments. Its hot-data retention remains blocked until the status file records a
+recent successful encrypted FULL backup that includes `history_db`. The default
+maximum age is 129600 seconds, or 36 hours, which allows the daily timer and its
+random delay to complete. A successful status also requires a positive run
+count, archive size, digest, and owned artifact name. Missing, stale, failed,
+artifact-incomplete, or history-excluding status fails closed without pruning
+hot rows.
+
+The one-shot container mounts the whole history directory writable. Do not
+file-bind only `history.db`; segmented locking rejects database-file mount
+points. Size the backup destination and temporary workspace for the hot database
+plus every active segment.
+
+The base Compose file keeps large temporary workspaces on disk-backed scratch
+inside an existing state mount. `TMPDIR` points history and admin work at
+`/app/history`, and points the one-shot backup worker at `/app/backups`. The
+private `/tmp` tmpfs remains available for small library/runtime files, but FULL
+backup and restore archives do not consume that memory-backed filesystem.
+
+Hot-only deployments export backup schema 1. A deployment configured with
+`HISTORY_SEGMENT_CATALOG_PATH` exports schema 2. Schema 2 includes the hot
+database, every immutable segment, and the complete generation catalog. Import
+validates every member and stages the hot file and segment directory as one
+rollback-capable transaction.
+
+Each immutable segment is limited to 1.5 GiB. The current query path selects at
+most 32 segments and returns at most 5,000 rows. A broad request fails instead of
+returning partial history. FULL backup and restore must have temporary-disk and
+archive headroom for the hot file plus all selected segments. Each 7z create,
+verify, list, or extract operation remains bounded to 10 minutes. Archive
+creation uses normal compression with one worker thread.
+
+The `.tar.zst.enc` path is used only when `history_db` is not selected. A
+segmented `history_db` backup uses `.7z` schema 2 and the same staged restore
+contract. Schema 2 restore requires the target to configure
+`HISTORY_SEGMENT_CATALOG_PATH`.
+
+See [Segmented history v2](https://github.com/gcs8/truenas-jbod-ui/blob/main/docs/SEGMENTED_HISTORY_V2.md) for migration,
+recovery, rollback, catalog, and release-gate details.
 
 ## Restore Pattern
 
@@ -84,8 +245,10 @@ disabled so private keys and trust material do not accidentally ride along.
 for the current enclosure or storage view.
 
 That is useful when you want someone to inspect a physical slot map without
-connecting to the live app. It is not a restore path and does not carry the full
-local stack state.
+connecting to the live app. Its `Redact sensitive IDs` option applies bounded
+aliases and masks; it leaves some operational text and hardware fields intact,
+so review the file before sharing it. It is not a restore path and does not carry
+the full local stack state.
 
 See [[History and Snapshot Export|History-and-Snapshot-Export]].
 

@@ -36,7 +36,6 @@ systems:
       host: archive-core.example.local
       user: jbodmap
       key_path: /run/ssh/id_truenas
-      known_hosts_path: /app/data/known_hosts
       strict_host_key_checking: true
       commands:
         - /sbin/glabel status
@@ -60,7 +59,6 @@ systems:
       host: offsite-scale.example.local
       user: jbodmap
       key_path: /run/ssh/id_truenas
-      known_hosts_path: /app/data/known_hosts
       strict_host_key_checking: true
       commands:
         - /usr/sbin/zpool status -gP
@@ -165,6 +163,20 @@ That means:
 - they are easy to back up
 - they can be exported and imported in the UI
 
+### Mappings Saved Before The Scoped-Mapping Change
+
+Mappings saved by older releases were stored without the system and enclosure
+they belong to. On a deployment with more than one configured system, or more
+than one detected enclosure, such a row cannot be tied to a specific shelf, so
+the app no longer resolves it: it could otherwise label or light up the wrong
+physical disk on another shelf. Those bays render unmapped after the upgrade.
+
+Nothing is deleted. The rows are still in the mapping file. To bring one back,
+open the bay and save the mapping again. The save writes the current
+system- and enclosure-scoped key and removes the old unscoped aliases for that
+bay. Deployments with a single system and a single enclosure are unaffected,
+because there is nothing to disambiguate.
+
 ## History Sidecar Retention Knobs
 
 If you are running the optional history sidecar, the main retention knobs are:
@@ -174,12 +186,45 @@ If you are running the optional history sidecar, the main retention knobs are:
 - `HISTORY_LONG_TERM_BACKUP_DIR`
 - `HISTORY_WEEKLY_BACKUP_RETENTION_COUNT`
 - `HISTORY_MONTHLY_BACKUP_RETENTION_COUNT`
+- `HISTORY_RAW_METRIC_RETENTION_DAYS`
+- `HISTORY_EVENT_RETENTION_DAYS`
+- `HISTORY_HOURLY_ROLLUP_RETENTION_DAYS`
+- `HISTORY_DAILY_ROLLUP_RETENTION_DAYS`
+- `HISTORY_RETENTION_INTERVAL_SECONDS`
+- `HISTORY_RETENTION_BATCH_SIZE`
+- `HISTORY_RETENTION_MAX_BATCHES_PER_RUN`
+- `HISTORY_SEGMENT_CATALOG_PATH` for an already migrated segmented deployment
 
 The default behavior is:
 
 - keep short-term rotating SQLite snapshots under `./history/backups`
 - keep `4` weekly promoted copies
 - keep `3` monthly promoted copies
+- keep raw metric samples for `30` days and slot events for `365` days
+- keep hourly metric rollups for `365` days and daily rollups for `1825` days
+- run retention hourly in at most `20` transactions of `5000` rows per table
+
+Set any of the four retention-day values to `0` to keep that data tier forever.
+Each retention transaction commits separately, so a stop or restart resumes from
+the remaining rows instead of restarting one large delete. The collector starts
+retention only after creating a backup successfully in the same slow pass.
+SQLite reuses pages
+released by pruning. The database file therefore plateaus near its high-water
+size rather than shrinking after every pass; retention does not run `VACUUM` or
+replace the live database.
+
+History queries combine retained raw values with hourly and daily rollups.
+Temperature and annualized-rate rollups use the sample-count-weighted average;
+cumulative byte and power-on-hour counters use the latest value in each bucket.
+Slot events remain discrete records and are unavailable before the configured
+event-retention cutoff.
+
+When `HISTORY_SEGMENT_CATALOG_PATH` is set, retention modifies only the writable
+hot database. Immutable segments are never edited in place. Segment removal or
+compaction requires a new complete catalog generation with matching tombstones
+and `supersedes` declarations. V1-only history backup/restore and system-wide
+delete, purge, or adopt operations fail closed while segmented history is
+active.
 
 If you want longer-lived copies on a different disk or NAS later, point
 `HISTORY_LONG_TERM_BACKUP_DIR` at that mounted path and leave the short-term
