@@ -1,0 +1,288 @@
+# Upgrading
+
+Use this page when a new release is out. The main UI header shows
+`Update available` with the new version when one exists.
+
+## Before you start
+
+For [v0.24.0](https://github.com/gcs8/truenas-jbod-ui/blob/main/docs/RELEASE_NOTES_0.24.0.md),
+review the writer-fence mount, `APP_SERVICE_ROLE` and the backup-format change
+before upgrading a v0.23.x installation. The release notes list which custom
+settings and older backups need attention. The latest *published* release is
+listed on the [releases page](https://github.com/gcs8/truenas-jbod-ui/releases).
+Record what you are running now, so you can go back:
+
+```bash
+docker compose images
+```
+
+Take a backup right before you upgrade, and keep it until you are sure you will
+not roll back. It is the only way back if a release changes the history
+database in a way the older release cannot read (see
+[[Roll back after an incompatible history change|History-Maintenance-and-Recovery#roll-back-after-an-incompatible-history-change]]).
+Either:
+
+- if you run the backup scheduler, open **Backups** in the admin UI, press
+  **Back up now** on the full backup, then **Keep** on the new copy so cleanup
+  never deletes it; or
+- stop the stack and copy `config`, `data` and `history`.
+
+Also keep your `.env` and every Compose file you start the stack with. The
+history service's own daily copy under `./history/backups` can be up to a day
+old, so do not rely on it alone.
+
+## Move to a new release
+
+A normal upgrade changes only the image pin:
+
+1. In the deployment folder, set `JBOD_UI_IMAGE` in `.env` to the new tag or
+   digest.
+2. Run `docker compose pull` and `docker compose up -d` with the same ordered
+   `-f` files and profiles you always use (or keep `COMPOSE_PROFILES` in
+   `.env`).
+3. Check `docker compose ps` and each enabled service's `/healthz`.
+
+Keep your existing Compose files. Do not use `down` for a normal update, and
+do not download a replacement Compose file. The full steps are in
+[[Docker and GHCR Deployment|Docker-and-GHCR-Deployment#update]].
+
+For a controlled, digest-pinned update with an automatic rollback receipt, use
+`scripts/update_immutable_deployment.py` from the
+[immutable GHCR deployment runbook](https://github.com/gcs8/truenas-jbod-ui/blob/main/docs/IMMUTABLE_GHCR_DEPLOYMENT.md).
+When a reviewed release also replaces the shipped Compose file
+(`--replace-compose`), name your own overlay, such as `compose.override.yaml`,
+with `--keep-overlay` so it stays in the chain. A kept overlay may set only
+`restart` (`no`, `always`, `on-failure[:N]` or `unless-stopped`) on services
+the shipped files define, nothing else: environment, ports, labels, logging,
+resource limits and every other setting are refused, and there is no flag to
+allow them. Setting `restart: always` or `unless-stopped` on the admin service
+undoes its auto-stop, because Docker starts it again after it exits. The deployment directory, `.env` and every Compose file must be
+owned by root or the user running the helper and not writable by group or
+others, and every directory from / down to the deployment must be owned by
+root and not writable by group or others, so keep the deployment under a
+directory such as `/opt` or `/srv`, not `/tmp` or a home directory. If the UI
+or admin service is published only on the host's LAN address, its health and
+retention URLs may use that published address and port instead of loopback.
+
+## History
+
+A normal upgrade needs nothing: the history service migrates its database when
+it starts with the new image, and the next start finishes an interrupted
+migration. Two cases need attention before you rely on the data:
+
+- If `/healthz` or the history log reports a recovery it could not finish,
+  follow [[History Maintenance and Recovery|History-Maintenance-and-Recovery]]
+  with your backup instead of deleting files.
+- If the log says the database was unreadable and was moved aside, the original
+  file is kept; recover it from the same page before new collection builds on
+  an empty database.
+
+If you still start history with the v0.22.2 Compose file and set
+`HISTORY_BIND_ADDRESS` to anything other than `127.0.0.1`, add the small
+`docker-compose.history-bind.yml` overlay described in the
+[history Compose migration](https://github.com/gcs8/truenas-jbod-ui/blob/main/docs/HISTORY_COMPOSE_MIGRATION.md).
+The old file does not tell the newer history service which address it is
+published on, and an image-only update cannot fix that.
+
+Segmented history is an advanced opt-in. Ignore its tools unless you set
+`HISTORY_SEGMENT_CATALOG_PATH` yourself.
+
+## Admin UI
+
+Reload any admin page that was open before the upgrade: an older page can show
+a clean-up whose answer did not arrive as "Deleted 0 copies."
+
+The published Compose files set `ADMIN_AUTO_STOP_SECONDS=3600`, so the admin UI
+stops itself an hour after it starts, and a plain `docker compose up -d` does
+not bring it back. Start it again with:
+
+```bash
+docker compose --profile admin up -d enclosure-admin
+```
+
+## Optional hardening
+
+On current `main`, the base Compose file is root-compatible. Adding the optional
+`docker-compose.nonroot.yml` overlay is a separate change, not part of an image
+update. See
+[[Docker and GHCR Deployment|Docker-and-GHCR-Deployment#optional-container-hardening]]
+and [[Troubleshooting]] for the one-time ownership step.
+
+Unlike the `v0.23.0` tag, this is a post-release Compose migration. The v0.23.0
+base `docker-compose.yml` already ran the UI and history services non-root with
+read-only image filesystems, so that tagged base file required ownership
+preparation even without the overlay. Keep the Compose files that belong to the
+release you installed; do not apply current `main` defaults retroactively to a
+tagged deployment.
+
+## What is tested
+
+Every pull request runs the upgrades below in CI, on a disposable Linux Docker
+host with synthetic data. Anything not in this table has not been tested, so
+treat it as unverified, not as broken.
+
+| Area | Tested | Not tested yet |
+| --- | --- | --- |
+| Docker host | Linux, Docker Engine with Compose v2, `linux/amd64` image | Docker Desktop, other architectures, rootless Docker |
+| Local state | Bind mounts on a local POSIX filesystem, owned by root; or, with the hardening overlay, handed to uid 10001 by the one-time ownership step in [[Troubleshooting]]. The history directory mounted read-only (`--scenario readonly-state`), or full with no free inodes on a small disposable `tmpfs` (`--scenario enospc-state`), when the new release starts: history refuses with HTTP 503 while both processes stay up, with no restarts and no change to history bytes, config or mappings | Network filesystems; a read-only or full config or UI data directory; a full disk that runs out of data blocks rather than inodes |
+| Services | Main UI and history on the published base Compose file, and on the base file plus `docker-compose.nonroot.yml`. At the upgrade, `--scenario unavailable-backup-storage` adds a new candidate backup scheduler (v0.22.2 has none) with one filesystem backup target through a test-only Compose overlay. That overlay differs from the published `enclosure-backup-scheduler` service: a different passphrase path, a 1g memory limit, directory modes `0755`/`2750` against the documented `0700`/`2770`, and no profile. `--scenario admin-during-upgrade` starts the admin service on v0.22.2 with `docker compose --profile admin up -d enclosure-admin` (loopback only, default no-login mode), then updates with `--profile history --profile admin` `pull` and `up -d`: the admin container is recreated on the new image, healthy with no restarts, its API reports the same systems and config, mapping and history paths and the seeded history rows, and `config.yaml` and the mappings file keep their exact bytes. On a deployment that never started admin, the plain update leaves no admin container | The admin service with Basic authentication or the hardened overlay, across its auto-stop, during its write actions (setup, restore, runtime controls), and rollback with the admin service running; the published backup scheduler's upgrade path; NFS, SMB, S3, SFTP and FTP backup targets |
+| Upgrade path | v0.22.2 to the current build: change `JBOD_UI_IMAGE`, then `pull` and `up -d`, with the same `-f` files each time | Releases before v0.22.2, skipping several releases |
+| After upgrading | Both containers healthy with no restarts; the new version and revision are reported; bay mappings, history rows and `config.yaml` unchanged; database integrity and schema compatibility checks pass; the report says `schema_transition=none` because the table layout and logical schema-version marker remain unchanged, while startup adds chronological indexes to the hot database; a v0.22.2 segmented catalog keeps the exact generation, catalog bytes and referenced segment bytes; no change of file ownership, and hardened services still run as uid 10001 | Large (multi-GiB) history databases, many enclosures, production-scale index construction time and headroom |
+| Rollback | Pin back to v0.22.2 with the same two commands, on base, hardened and segmented-history deployments; the older release starts and reads what the newer one wrote | Rollback across a history schema change |
+| Recovery | The new history container killed (`SIGKILL`) inside each schema-initialization step on v0.22.2 data, one after another; the next `up -d` comes up healthy with no restarts, integrity check `ok`, no rows lost, nothing quarantined, and the same database an uninterrupted start produces. After the read-only or full history fault is removed by hand, the same release opens the retained history with integrity check `ok` and no rows lost | A killed restore, a killed data backfill at runtime (v0.22.2 data needs none; see below), an encrypted restore on a clean host |
+
+The checks are `scripts/run_image_upgrade_smoke.py`: the base upgrade runs in
+the `Image-only upgrade smoke` CI job, and `--scenario hardened`,
+`--scenario interrupted-migration`, `--scenario segmented-catalog`,
+`--scenario readonly-state`, `--scenario enospc-state`,
+`--scenario unavailable-backup-storage` and `--scenario admin-during-upgrade`
+run as separate steps of the `Hardened, interrupted and segmented upgrade
+smoke` job. The admin run compares `config.yaml` and the mappings file byte for
+byte, but history by its rows, not its file bytes, because the new release adds
+its indexes to the database when it starts. The
+unavailable-backup-storage run uses that test-only scheduler overlay, not the
+published service. It proves the shipped copy once, makes the target
+root not a directory through the existing bind mount, and requires the
+scheduler's own visible refusal: the status file names the target and the
+failure class, the local archive keeps the artifact, and the scheduler never
+restarts over 20 seconds. After that observation the operator restores the
+root, and the next backup ships byte-identically by readback. An artifact
+built while the target is unavailable is never shipped later: the scheduler
+copies an archive to its targets only when it builds it, with no backfill, so
+that artifact stays local-only.
+The segmented run uses v0.22.2's own migration module and reader, captures the
+catalog generation plus exact catalog and segment digests, and requires the
+same identity and combined history view after upgrade and rollback. v0.22.2
+already has the current table layout and logical schema-version marker, so
+the image-upgrade run checks that the candidate accepts and preserves them.
+Startup adds five chronological indexes to the hot database: three from the
+schema SQL and two disk-identity chronological indexes from startup's identity
+index step. The two nonchronological identity indexes already exist in a
+database started by v0.22.2; a released-SQL-only fixture also gains those two.
+The real `HistoryStore` constructor test checks this complete delta, released
+definitions and rows, unchanged logical schema version, and idempotent restart.
+On a hot database with more than 250,000 history rows, startup defers the
+missing indexes so the service answers its healthcheck first; the collector
+then builds them one at a time before it collects, and history reads use the
+older, slower path until they finish (#910). On shutdown the collector asks
+SQLite to interrupt an in-flight deferred index build, waits for its connection
+to close, and does not start another index or collection pass. The interrupted
+index rolls back atomically; completed indexes remain and the next start builds
+only the missing ones (#988). Cancellation is checked before execution and
+every 1,000 SQLite VM instructions. SQLite writer-lock waits keep their existing
+five-second timeout. This does not impose a wall-clock bound on stalled storage
+I/O or rollback, and production-scale Docker shutdown timing remains unqualified.
+Compose stop-grace settings are unchanged.
+Index builds, inline or deferred, sort through SQLite temporary files with a
+bounded cache instead of in memory, so their memory no longer grows with the
+table (#1092). The temporary files go to a private `.sqlite-tmp` folder on the
+history volume (`./history/.sqlite-tmp`, mode `0700`), which the history
+service creates and empties of stale files at startup whatever `TMPDIR` the
+Compose file sets, so an older or hardened Compose file with a tmpfs `/tmp` no
+longer puts them in memory. An operator-set `SQLITE_TMPDIR` still wins. Backups
+and exports never include the folder (#1094). If a deferred build fills
+the volume, SQLite rolls it back and deletes its temporary files, the service
+returns the build's WAL space with a checkpoint, logs the free space, reports
+degraded ("waiting for free disk space"), keeps collecting, and retries the
+build every five minutes (#1093). Before each deferred build it also refuses,
+with the same status and retry, a build that cannot fit even if every index
+record had the smallest size SQLite can store. That pre-flight counts the
+table's rows itself and samples nothing, so it never refuses a build that
+would fit. A startup upgrade that fills the volume (for example, an imported
+backup too large for the disk) stops with a message naming the volume and
+roughly how much free space it needs; the database is unchanged, and the
+service starts once space is freed. Startup recounts a stored row counter
+above its table's id range, and a restore recounts the backup's row counters. While an index builds, `/api/history/overview?exact_counts=true`
+answers with the tracked totals, no per-scope activity counts, and
+`counts_deferred_reason` set. With segmented history, the default overview and
+the deferred totals read the hot database's tracked counts and the segment row
+counts recorded when the catalog was verified, without scanning.
+A 2-million-row synthetic
+database took 14.6 seconds to start without the deferral; production's
+4-million-row database took 58.7 seconds, past the healthcheck.
+Executing the schema SQL alone does not qualify startup. Existing immutable
+segments retain their exact bytes without reindexing and their older query path;
+newly sealed segments include the indexes. Index construction time and disk
+headroom on production-scale databases remain unqualified.
+It does not exercise a schema transition. The interrupted run kills each
+migration-capable startup seam while it is idempotent on this input; the next
+start must open the same database as an uninterrupted start.
+
+Separately, `tests/test_history_released_schema_upgrades.py` upgrades synthetic
+history databases built from the exact released schemas of v0.8.0, v0.21.2 and
+v0.22.2 (v0.23.0 has the same schema as v0.22.2). The tests check row contents,
+disk identity keys, the row counters and the SQLite integrity check. They kill
+the upgrade after each startup migration step and prove the next start
+finishes it. They also refuse a database stamped newer than this build without
+changing it. Those kills land inside the data backfill that older databases
+need. That covers the history database schema only, not a full container
+upgrade from those releases.
+
+Every history schema change so far only adds columns, indexes and tables, so
+the previous release can still open an upgraded database. If a future release
+makes a change the previous release cannot read, its upgrade notes will say so,
+and rolling back means restoring the backup taken before the upgrade. Anything
+recorded after the upgrade is lost. There are no down-migrations. See
+[[Roll back after an incompatible history change|History-Maintenance-and-Recovery#roll-back-after-an-incompatible-history-change]].
+
+Windows hosts, including Docker Desktop, are best-effort. CI does not run the
+app or its tests on Windows.
+
+### Synthetic clean-host recovery driver
+
+`scripts/run_image_upgrade_smoke.py --scenario clean-host-restore` adds a
+manual qualification cell. It is not included in the CI jobs above, and its
+Docker/image run remains unverified. Source tests do not change the recovery
+row of the table or establish support, scale, promotion or human acceptance.
+
+On an explicitly admitted exclusive disposable Linux Docker host, the driver
+uses the existing v0.22.2 Compose and synthetic seed contracts. The predecessor
+exports encrypted `7z` through Admin. The driver tears down its resources,
+checks container/network/volume absence, and removes its entire installation
+before creating a separate target from current Compose. The target starts
+with different bootstrap config and no predecessor mappings or history.
+Its current Admin inspect/import API requires the encrypted-mode inspection
+receipt. Config and mapping bytes, history counts and logical disk identity,
+integrity, history API reads, health, image/revision and restart survival are
+checked. SQLite file-byte equality is not promised across snapshot/restore.
+
+Inputs are the encrypted archive, its separate synthetic operator key input,
+the public bootstrap fixture and current Compose/image/version information.
+The original installation is not a recovery input. This cell uses legacy
+`7z`, which the predecessor can export, not a claim that v0.22.2 exports the
+new encrypted FULL stream format. Offline tests separately exercise the real
+current `tar.zst.enc` exporter/importer without an original source tree.
+The key input is separate from the archive and is not printed. This fixture
+does not choose a password manager, recovery-key custody/loss policy or human
+sign-off process. An independent docs-only walkthrough remains unverified.
+
+After separate runtime admission, use the existing image-smoke arguments with
+`--scenario clean-host-restore --disposable-clean-host-restore` and a new
+`--root "$TMPDIR/jbod-clean-host-<unique-run>"`. The root must be absent,
+below the selected scratch directory and free of symlink ancestors. Its name is
+the Compose project name, so after the prefix use only lowercase letters,
+digits, `-` and `_`; the driver refuses any other name before it creates
+anything. Both the predecessor and the current install use Basic admin
+authentication with the documented `APP_PUBLIC_ORIGIN` and
+`ADMIN_PUBLIC_ORIGIN` set to the loopback ports below. Use
+`tests/fixtures/compose/v0.22.2.yml` and
+`tests/fixtures/ci-smoke-config.yaml` unchanged, the pinned predecessor image
+from CI, and the admitted exact candidate image and OCI revision. The driver
+uses only the local Docker socket and an empty task-owned Docker client config.
+Reserve ports 18180, 18181 and 18182 and the existing JBOD container names.
+Do not run on a shared or production daemon. No workflow or registry
+publication is added by this driver.
+
+Success removes task runtime resources and files. Any scenario failure,
+teardown failure, residual resource or unknown census retains recovery files
+and runtime configuration for diagnosis. A failure prints the failed check and
+the failure it replaced, with the key input and the synthetic admin credential
+redacted. Never replace an existing root or
+erase retained recovery material merely to retry.
+
+## Rolling back a release
+
+Set `JBOD_UI_IMAGE` back to the recorded tag or digest and run the same `pull`
+and `up -d`. Durable data is not rolled back with the image; see
+[[Rolling back a release|Docker-and-GHCR-Deployment#rolling-back-a-release]]
+for what that means for history.

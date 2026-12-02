@@ -28,6 +28,10 @@ how those entries differ.
 - `supermicro-fat-twin-rear-2`
 - `ubiquiti-unvr-front-4`
 - `ubiquiti-unvr-pro-front-7`
+- `ubiquiti-unvr-g2-front-4`
+- `ubiquiti-unvr-g2-pro-front-8`
+- `ubiquiti-envr-front-16`
+- `ubiquiti-envr-core-front-16`
 - `generic-front-24-1x24`
 - `generic-front-12-3x4`
 - `generic-top-60-4x15`
@@ -42,7 +46,7 @@ selector IDs use `{enclosure_id}::{profile_id}` with
 
 ## Create a custom profile
 
-The admin sidecar includes an `Enclosure / Profile Builder`. Start from a
+The Admin includes an `Enclosure / Profile Builder`. Start from a
 built-in profile, adjust its face and bay layout, preview the result, then save
 it as a custom profile.
 
@@ -78,6 +82,12 @@ The fields used most often are:
 - `id`, `label`, `panel_title`, and `edge_label` for names
 - `rows`, `columns`, `slot_layout`, and `row_groups` for bay placement
 - `face_style`, `latch_edge`, and `bay_size` for appearance
+- `face_variant` for a model's own front inside a face family (`unvr`,
+  `unvr-pro`, `unvr-g2`, `unvr-g2-pro`, `envr` and `envr-core` on
+  `unifi-drive`); the decoration is never a bay
+
+The UNVR-G2, UNVR-G2-Pro, ENVR and ENVR-Core profiles are layout only:
+bay-to-disk mapping is manual until validated on real hardware.
 - `slot_hints` for matching device or controller identifiers to bays
 - `slot_number_base` for zero-based or one-based displayed bay labels
 
@@ -145,8 +155,8 @@ systems:
   - id: offsite-scale
     label: Offsite SCALE
     enclosure_profiles:
-      "5003048001c1043f": supermicro-ssg-6048r-front-24
-      "500304801e977aff": supermicro-ssg-6048r-rear-12
+      "500304800000b1ff": supermicro-ssg-6048r-front-24
+      "500304800000b2ff": supermicro-ssg-6048r-rear-12
 ```
 
 Create a custom profile when no built-in profile matches the bay count,

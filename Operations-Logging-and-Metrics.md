@@ -14,7 +14,7 @@ For installation, see [[Quick Start|Quick-Start]]. For service roles, see [[Arch
 | Show deployed images | `docker compose images` |
 | Follow all service logs | `docker compose logs -f` |
 | Disable metrics endpoints | `METRICS_ENABLED=false` |
-| Bind history off-host | `HISTORY_BIND_ADDRESS=0.0.0.0` |
+| Bind history off-host | `HISTORY_BIND_ADDRESS`, plus token mode, a token, and `HISTORY_PUBLIC_ORIGIN`; see [Scrape metrics](#scrape-metrics) |
 
 ## Update published images
 
@@ -36,7 +36,9 @@ docker compose pull
 docker compose up -d
 ```
 
-Run `docker compose images` to confirm the image in use. See [[Docker and GHCR Deployment|Docker-and-GHCR-Deployment]] for deployment and rollback procedures.
+Run `docker compose images` to confirm the image in use. To go back to the
+previous version, see
+[[Rolling back a release|Docker-and-GHCR-Deployment#rolling-back-a-release]].
 
 ## Check service health
 
@@ -52,7 +54,30 @@ Use `/healthz` to inspect cached application readiness and dependency state:
 curl http://your-docker-host:8080/healthz
 ```
 
-`/healthz` does not force a full inventory refresh. The history and admin sidecars provide their own `/livez` and `/healthz` endpoints while running.
+`/healthz` does not force a full inventory refresh. It reports three levels in
+`status`, with a one-line `summary` and a `problems` list:
+
+- `ok` (HTTP 200): nothing to act on.
+- `degraded` (HTTP 200): a system outside the container is unhealthy: the
+  TrueNAS API is unreachable or partial, SSH or BMC collection failed, or the
+  history service is unavailable or degraded. An uptime monitor that only
+  checks the HTTP code stays green; alert on `status` if you want to hear about
+  these.
+- `down` (HTTP 503): a local fault the container cannot operate through: its
+  data, logs or known-hosts folder is not writable. `curl -f` and uptime checks
+  trip on this.
+
+The history probe is cached for 30 seconds after success and 10 seconds after a
+failure. An unset `HISTORY_BACKEND_URL` is not probed, and the default
+`enclosure-history` name not resolving (history profile off) is not reported; a
+custom history host that does not resolve is. The Docker healthcheck for the main UI probes
+`/livez`, not `/healthz`, so neither level restarts the container.
+
+The history service and Admin service provide their own `/livez` and `/healthz`
+endpoints while running. History `/healthz` answers HTTP 503 with
+`status: down` only when its database could not be opened; collection and
+cleanup failures are `degraded` with HTTP 200. Admin `/healthz` is `ok` while
+the process runs.
 
 ## Read local logs
 
@@ -78,7 +103,7 @@ LOG_FORMAT=json
 
 ## Correlate requests
 
-The UI, history sidecar, and admin sidecar create a new 32-character lowercase hexadecimal request ID for every inbound HTTP request. The response returns it in `X-Request-ID`.
+The UI, history sidecar, and Admin service create a new 32-character lowercase hexadecimal request ID for every inbound HTTP request. The response returns it in `X-Request-ID`.
 
 A caller-provided value never becomes the service's request ID. When valid, it can appear as `parent_request_id`, which lets you follow internal calls across services. Internal clients forward the server-issued ID in `X-Request-ID`.
 
@@ -97,6 +122,17 @@ They omit raw paths, query strings, bodies, cookies, authorization headers, user
 The raw Uvicorn access log is disabled to avoid duplicate records with unnormalized request targets. Uvicorn lifecycle and error logs remain enabled. Performance warnings reuse the same request ID and normalized route. Bounded stage timing remains in the response's `Server-Timing` header.
 
 For an unhandled exception, the service writes an `http_request_error` record at `ERROR` immediately before the completion record. This error record contains the stack trace and the same request ID as the `500` response. The completion record remains free of stack traces.
+
+## History collection failures
+
+When a background history collection pass fails, the history sidecar logs `History collection pass failed` with `event=history_collection_failed` and these fields:
+
+- `failure_stage`: one of `pass_start`, `inventory_read`, `scope_enumeration`, `slot_state_write`, `smart_read`, `metric_write`, `backup`, `retention`, `completion`, or `post_pass_status` (the pass finished but reading its status or row counts afterwards failed)
+- `scope_id`: the saved system ID being recorded, when the stage belongs to one system
+- `source_error_kind`: for a main-UI request failure, such as `source_timeout` or `source_rejected`
+- `sqlite_errorcode`, `sqlite_errorname` and `sqlite_error_class`: for a SQLite error, its numeric code, its name (for example `SQLITE_BUSY`), and `busy_locked`, `full`, `io`, `corrupt` or `other`
+
+The record still omits the exception message, SQL text, file paths and host names.
 
 ## Ship logs to syslog
 
@@ -132,13 +168,22 @@ The services expose Prometheus/OpenMetrics endpoints while metrics are enabled:
 
 - main UI: `http://your-docker-host:8080/metrics`
 - history sidecar: `http://your-docker-host:8081/metrics`
-- admin sidecar: `http://your-docker-host:8082/metrics`
+- Admin service: `http://your-docker-host:8082/metrics`
 
-The history sidecar listens on loopback by default. To scrape it from another host, intentionally bind it off-host:
+The history sidecar listens on loopback by default. A non-loopback bind
+requires token-authenticated refreshes and one exact browser origin, so set the
+four values together or the service exits at startup with
+`Configuration error: HISTORY_BIND_ADDRESS is not loopback.` followed by the variables to set:
 
 ```dotenv
 HISTORY_BIND_ADDRESS=0.0.0.0
+HISTORY_REFRESH_AUTH_MODE=token
+HISTORY_REFRESH_TOKEN=<a long random string>
+HISTORY_PUBLIC_ORIGIN=http://your-docker-host:8081
 ```
+
+Recreate the service with `docker compose --profile history up -d`. Prometheus
+scrapes `/metrics` without the token; the token authenticates refresh requests.
 
 Binding a service to `0.0.0.0` makes it reachable on every available interface unless host or network controls restrict it. Review that exposure before enabling the setting.
 
@@ -148,6 +193,7 @@ Exported metrics include:
 - HTTP request count, in-flight request, and latency metrics
 - build and version information
 - history collector state, tracked-slot counts, and collection duration
+- TrueNAS middleware call limits and calls in flight
 - admin backup inspection and import counts and duration
 - scheduled-backup status metrics
 
@@ -172,7 +218,35 @@ METRICS_PATH=/metrics
 
 Allowed `operation` values: `inspect`, `import`, or `unknown`. Allowed `outcome` values: `success`, `rejected`, or `error`. Unexpected values use the bounded `unknown` or `error` buckets.
 
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `truenas_jbod_ui_backup_7z_deadline_seconds` | `operation` | Deadline, in seconds, applied to the latest portable 7z create step in this process |
+| `truenas_jbod_ui_backup_7z_input_bytes` | `operation` | Staged input bytes of that 7z create step |
+
+The 7z create deadline is 600 seconds or the staged input divided by 512 KiB/s, whichever is longer, capped at 4 hours. The only `operation` value is `create`. A process that does not serve `/metrics`, such as the scheduled backup job, logs the same values in its `Portable 7z create deadline` line instead.
+
 Request IDs never become metric labels. Metric labels also omit paths, archive names, system identifiers, credentials, request content, and exception messages.
+
+### TrueNAS middleware call metrics
+
+The main UI and Admin service report how many middleware calls each has in
+flight against each configured TrueNAS system. History reads through the main
+UI, so it reports none.
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `truenas_jbod_ui_truenas_middleware_call_limit` | `role`, `system_id` | Calls this service may have in flight at once: its share of the appliance's `max_concurrent_calls` |
+| `truenas_jbod_ui_truenas_middleware_call_budget` | `role`, `system_id` | The appliance's configured `max_concurrent_calls`, shared by every service |
+| `truenas_jbod_ui_truenas_middleware_calls_in_flight` | `role`, `system_id` | Calls this service has in flight now |
+| `truenas_jbod_ui_truenas_middleware_calls_in_flight_peak` | `role`, `system_id` | Most calls this service has had in flight at once since it started |
+
+`role` is the service's `APP_SERVICE_ROLE` (`ui`, `history` or `admin`), or
+`none` when it is unset. `system_id` is the configured system id. Systems that
+point at the same appliance share one limit and report the same values. The
+series appear after the service first contacts that system, and a system
+removed from the configuration keeps its series until the service restarts.
+Each service's peak stays at or below its limit, and from a budget of 3 upward
+the limits add up to the budget.
 
 ### HTTP request labels
 
@@ -230,7 +304,7 @@ rule_files:
   - /etc/prometheus/rules/truenas-jbod-ui-alerts-v1.yml
 ```
 
-Add `truenas_jbod_ui_monitor: required` only to services that must remain available. The admin sidecar normally stops when it is not needed, so do not label it `required` unless you intentionally keep it running.
+Add `truenas_jbod_ui_monitor: required` only to services that must remain available. The Admin service normally stops when it is not needed, so do not label it `required` unless you intentionally keep it running.
 
 ```yaml
 scrape_configs:

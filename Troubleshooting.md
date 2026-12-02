@@ -26,9 +26,36 @@ Follow recent logs:
 docker compose logs --tail=150 -f
 ```
 
-If `livez` is not `ok`, fix the container/runtime problem first. If `livez` is
-healthy but `healthz` reports a warning or degraded dependency, read that
-payload before chasing layout bugs.
+If `livez` is not `ok`, fix the container/runtime problem first. Then read the
+`status`, `summary` and `problems` fields of `healthz`:
+
+| `status` | HTTP | Meaning |
+| --- | --- | --- |
+| `ok` | 200 | Nothing to act on. Before the first inventory the summary says `Waiting for the first inventory`. |
+| `degraded` | 200 | Something outside the container is unhealthy: the TrueNAS API is unreachable or partial, SSH or the BMC failed, or the history service is unavailable or degraded. The app keeps serving what it has. |
+| `down` | 503 | A local fault the container cannot work through: its data, logs or known-hosts folder is not writable. See [Saves fail and the history service keeps restarting](#saves-fail-and-the-history-service-keeps-restarting). |
+
+A remote system being down never makes `healthz` return 503. The UI re-checks
+its folders at most every 30 seconds, so after a `chown` on the Docker host the
+status returns to `ok` without a restart. The history service `/healthz` uses
+the same words: `down` (HTTP 503) when its database could not be opened,
+`degraded` (HTTP 200) for collection or cleanup failures.
+
+## A container keeps restarting
+
+`docker compose up -d` reports success even when a container fails as soon as
+it starts. Check:
+
+```bash
+docker compose ps
+docker compose logs --tail=50 enclosure-ui
+```
+
+A container that shows `Restarting` in `docker compose ps` has a startup
+error. Read the last line of its log: it names the setting or folder that
+stopped it. Use `enclosure-history` or `enclosure-admin` in place of
+`enclosure-ui` for the other services. The admin container does not restart
+on its own; it shows `Exited` instead.
 
 ## The app starts but the UI looks empty
 
@@ -92,15 +119,22 @@ Do not broaden sudo more than needed.
 
 ## Main-UI writes return 401 or 403
 
-In Basic mode, `Read UI authentication required.` means the page is signed out
+In Basic mode, `Main UI authentication required.` means the page is signed out
 or the credentials are wrong. Sign in again on that page. A cross-origin error
 means `APP_PUBLIC_ORIGIN` does not exactly match the scheme, host, and port in
 the browser address bar.
 
+`... only accepts changes from an IP address, localhost or a name listed in
+ADMIN_ALLOWED_HOSTS` means the page was opened by a DNS name that is not
+listed and no public origin is set. Add the name to `ADMIN_ALLOWED_HOSTS` in
+`.env` (names only, comma-separated), or open the page by IP, then recreate the
+containers. The same message and fix apply to the admin service.
+
 ## Admin mutations return 403
 
-`Cross-origin admin mutation rejected.` means the browser origin does not match
-the admin address. Without `ADMIN_PUBLIC_ORIGIN`, the service compares it with
+`This page was opened at ..., but the admin service only accepts changes from
+...` means the browser origin does not match the admin address. The message
+names both addresses. Without `ADMIN_PUBLIC_ORIGIN`, the service compares it with
 the request's own scheme, host, and port. Reverse-proxy deployments can set
 `ADMIN_PUBLIC_ORIGIN` to the exact public address shown in the browser, with no
 path. Basic mode requires that setting and refuses to start if it is empty or
@@ -113,24 +147,167 @@ without encryption. Enable encryption. Set
 `ADMIN_ALLOW_PLAINTEXT_BACKUP_EXPORT=true` only for an intentional,
 access-restricted workflow; the override does not make the archive safe to share.
 
+## Saves fail and the history service keeps restarting
+
+Docker creates a missing bind mount as `root:root`. A service running under a
+non-root identity, such as with the optional `docker-compose.nonroot.yml`
+overlay, may then be unable to write. The base Compose UI and history services
+run as root; do not assume every deployment uses UID 10001. Symptoms include:
+
+- Every mapping or alias save fails with
+  `Could not save: the data folder is not writable by the app. See
+  Troubleshooting.` (HTTP 503). Before v0.24 this was a generic HTTP 500.
+- The main UI `/healthz` answers HTTP 503 with `status: down` and the same
+  `Cannot write to ...` line in `problems`. The container healthcheck probes
+  `/livez`, so Docker does not restart it or mark it unhealthy for this.
+- For example, with the optional overlay's default app identity and a root-owned
+  history directory, the history service logs
+  `Cannot write to /app/history (owned by uid 0, running as uid 10001). On the
+  Docker host, for write access to ./history, follow the guarded ownership
+  procedure in Troubleshooting
+  (wiki/Troubleshooting.md#a-non-root-container-gets-permission-denied). Stop
+  every writer and keep them stopped during repair; do not recursively change
+  segmented history.`, retries a few times with growing backoff, and then stops
+  with that same line instead of looping a traceback.
+
+The diagnostic names both the container path and its host bind source. Follow the
+[guarded ownership procedure](#a-non-root-container-gets-permission-denied)
+below using your actual configured identities and mounts. Do not apply a
+blanket ownership change or restart writers before completing that procedure.
+Creating bind directories before first startup avoids Docker creating them as
+root, but their ownership and modes must still suit the configured services.
+
 ## A non-root container gets permission denied
 
-If a source-built non-root UI or history container reports `permission denied`,
-stop the stack and run the bounded ownership helper from the matching source
-checkout:
+The default `docker-compose.yml` runs the UI and history as root, so a normal
+image update needs no ownership change. Non-root services come only from the
+optional `docker-compose.nonroot.yml` overlay. If you added that overlay and a
+service now reports `permission denied`, check the bind mounts' ownership.
+Before either ownership-repair procedure below:
+
+- Use the configured `APP_UID`, `APP_GID` and separate `BACKUP_UID`. If `.env`
+  sets them, set the same shell values below; shell variables do not read `.env`.
+- If `HISTORY_SEGMENT_CATALOG_PATH` is set, do not run a recursive change over
+  the segmented history tree; follow
+  [[Backup, Restore, and Debug Bundles|Backup-Restore-and-Debug-Bundles]] instead.
+- Stop every writer, including the Compose services and any host job that writes
+  under this folder, and keep them stopped until the repair finishes.
+  `docker compose down` alone does not stop host jobs or other deployments.
+- Keep `config/backup-secrets` excluded and preserve the separate backup identity
+  for `backup-status`.
+
+For non-segmented bind mounts, from the folder that holds your Compose files,
+with a published image and no repository checkout:
 
 ```bash
+docker compose down
 app_uid="${APP_UID:-10001}"
 app_gid="${APP_GID:-10001}"
+backup_uid="${BACKUP_UID:-1000}"
+sudo find ./config -path ./config/backup-secrets -prune -o -exec chown "$app_uid:$app_gid" {} +
+sudo chown -R "$app_uid:$app_gid" ./data ./logs ./history
+sudo install -d -o "$backup_uid" -g "$app_gid" -m 2750 ./backup-status
+docker compose -f docker-compose.yml -f docker-compose.nonroot.yml up -d
+```
+
+To undo, drop the overlay from the `-f` chain; root-run services still read
+files owned by the app identity.
+
+From a source checkout you can use the bounded helper instead, which also sets
+modes and refuses symlinks and unexpected paths:
+
+```bash
 sudo python3 scripts/prepare_nonroot_bind_mounts.py . --uid "$app_uid" --gid "$app_gid"
 sudo python3 scripts/prepare_nonroot_bind_mounts.py . --uid "$app_uid" --gid "$app_gid" --apply
 ```
 
-Run the dry check first. If `.env` overrides `APP_UID` or `APP_GID`, export the
-same values before running the block. Do not use recursive `chmod 777`, and do
-not run this source-build migration against the published v0.22.2 Compose/image
-pair. If SSH then fails to load `known_hosts`, verify that
-`data/known_hosts` is owned by the configured app UID/GID and uses mode `0660`.
+Run the dry check first. `--apply` takes the deployment writer fence, a
+`writer-fence` folder next to `data`, exclusively for the whole check and
+change. It refuses to start while any service holds the fence, and a service
+started during the run, for example by a concurrent `docker compose up`, waits
+until it finishes. Services started from this release's Compose files hold the
+fence for their whole life, so run `docker compose down` first. Wrap any host job
+that writes under this folder in `flock --shared ./writer-fence <command>` so it
+takes the same lock.
+
+Stop every writer that does not hold the fence before `--apply` and keep it
+stopped until it finishes: services started from an older Compose file without
+the `./writer-fence` mount, one-off `docker compose run --entrypoint ...`
+commands, and host jobs not wrapped in `flock`. The helper's hard link checks
+are point-in-time and do not protect against files linked or renamed by such a
+writer during the run. Do not use recursive `chmod 777`. If SSH then fails to
+load `known_hosts`, verify that `data/known_hosts` (or the file named by
+`ssh.known_hosts_path` / `SSH_KNOWN_HOSTS_PATH`, if set) is owned by the
+configured app UID/GID and uses mode `0660`.
+
+## Saving bay mappings
+
+Saving, clearing or importing bay mappings holds a writer lock on a lock file
+beside the mapping file: `data/slot_mappings.json.lock` next to
+`data/slot_mappings.json` in the default layout. It keeps two writers from
+losing each other's changes. A save that cannot hold it is refused (HTTP 503),
+and the mappings are not changed. Reading mappings does not need the lock.
+There is no setting that saves without it. The app log line starting
+`Mapping change refused` names the lock file and the cause.
+
+| The page says | What it means |
+| --- | --- |
+| `another bay mapping save is in progress` | Another save, clear or import of the same mapping file, from this or another app process, held the lock past the 2 s wait. Save again when it finishes. If it never clears, look for a stuck process using the same data folder. |
+| `a file lock could not be taken on the storage holding the mapping file` | The lock call failed. The storage may not provide file locks, or the host may be short of lock resources; the message cannot tell which. See [When a file lock could not be taken](#when-a-file-lock-could-not-be-taken) below. |
+| `the mapping lock file could not be opened as a regular file` | Usually a directory, link, FIFO or other non-file sits at the lock file's name. A link loop higher in the path to the data folder gives the same message, so check the folder first. Check in the order below. |
+| `the mapping lock file cannot be opened for writing` | Something existed at the lock file's name and opening it for writing was refused. This message alone does not show the lock file is at fault: the data folder's permissions, or something that is not a regular file at that name, give the same refusal. Check in the order below. |
+
+To repair the lock file's name or permissions:
+
+1. Stop every service that writes mappings: `docker compose down`, plus any
+   other deployment or host job that uses the same data folder. Keep them
+   stopped until step 4.
+2. Keep the mapping file. Copy `data/slot_mappings.json` somewhere safe first;
+   do not delete or edit it.
+3. Check in this order, and fix the first thing that is wrong:
+   1. The app's user can enter and write the data folder (`data/`): its owner
+      and mode, as in
+      [A non-root container gets permission denied](#a-non-root-container-gets-permission-denied).
+   2. `data/slot_mappings.json.lock` is a regular file (not a pipe, folder or
+      link): `ls -ld data/slot_mappings.json.lock` starts with `-`. If it is
+      not, move it out of the way, for example
+      `mv data/slot_mappings.json.lock data/slot_mappings.json.lock.obstruction`,
+      then inspect it at leisure.
+   3. Only then its owner and mode: give the regular lock file the app's owner
+      and mode `0660`, as in the same section.
+4. Start again with `docker compose up -d` and save the mapping again. A missing
+   lock file is created by the next save.
+
+Do not delete an ordinary lock file while the services run: a running writer
+may hold it, and a new file would not keep the next writer out. With every
+writer stopped it is safe to remove; the next save recreates it.
+
+### When a file lock could not be taken
+
+The lock call can fail for two reasons, and the message is the same for both:
+
+- The host is short of lock resources (for example, the kernel ran out of
+  lock records). Saves work again once it recovers. Try the save again, and
+  look at the host (its log, memory, processes holding many locks) before
+  moving anything.
+- The storage does not provide file locks, for example an NFS mount without a
+  lock manager. Then every save is refused the same way, also after a restart
+  of the app.
+
+Do not move the data folder after one refusal. Only when saves keep failing
+this way, also after a restart, and the host is healthy, move the mapping
+directory to storage whose file locks work, such as a local disk on the Docker
+host:
+
+1. Stop every service that writes mappings (`docker compose down`).
+2. Copy the data folder, with `slot_mappings.json`, to the new location.
+3. Point every `./data` bind mount in your Compose files at the new location.
+4. Start again with `docker compose up -d`.
+
+Some network shares accept a lock without enforcing it between clients (NFS
+mounted with local-only locks, older SMB). Saves then succeed, but two app
+hosts writing the same share are not kept apart. Run one writer per mapping
+file there.
 
 ## SCALE shows a generic runtime profile
 
@@ -145,8 +322,8 @@ Example:
 
 ```yaml
 enclosure_profiles:
-  "5003048001c1043f": supermicro-ssg-6048r-front-24
-  "500304801e977aff": supermicro-ssg-6048r-rear-12
+  "500304800000b1ff": supermicro-ssg-6048r-front-24
+  "500304800000b2ff": supermicro-ssg-6048r-rear-12
 ```
 
 ## A Linux host has no SES devices
@@ -190,9 +367,34 @@ docker compose --profile history pull
 docker compose --profile history up -d
 ```
 
+## History says permission denied or readonly database
+
+`Permission denied: '/app/history/history.db'` or `attempt to write a readonly
+database` in the history log means the `history` folder or the database file is
+not writable by the user the container runs as. With the default Compose file
+that is root, so check for a read-only mount or file system first. With the
+non-root overlay it is `APP_UID:APP_GID`; fix ownership as described in
+[A non-root container gets permission denied](#a-non-root-container-gets-permission-denied).
+Do not use `chmod 777`.
+
+## History refuses to start after changing HISTORY_BIND_ADDRESS
+
+`Configuration error: HISTORY_BIND_ADDRESS is not loopback.` in the history log (before v0.24:
+`Non-loopback history exposure requires refresh token mode.`) means `HISTORY_BIND_ADDRESS` is no longer loopback but the token settings are
+missing. Set token mode, a token and `HISTORY_PUBLIC_ORIGIN` together as shown in
+[[Docker and GHCR Deployment|Docker-and-GHCR-Deployment]], then recreate the
+container:
+
+```bash
+docker compose --profile history up -d --force-recreate enclosure-history
+```
+
+To go back to localhost only, remove `HISTORY_BIND_ADDRESS` from `.env` and
+recreate the container the same way.
+
 ## The admin page is missing
 
-The admin sidecar is optional. If you expected it to be running:
+The Admin service is optional. If you expected it to be running:
 
 ```bash
 docker compose --profile admin ps

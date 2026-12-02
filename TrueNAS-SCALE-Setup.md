@@ -37,6 +37,37 @@ This first connection does not verify the appliance certificate. After the UI
 works, [[Advanced Configuration|Advanced-Configuration]] explains how to enable
 verification with the system trust store or a private CA bundle.
 
+### Choose the API dialect per host
+
+`api_dialect` selects the middleware wire protocol for one host. The default
+`ddp` speaks the legacy `/websocket` endpoint that TrueNAS CORE and every SCALE
+release expose. `jsonrpc` speaks the JSON-RPC 2.0 API that SCALE 25.04 and
+newer document as the supported interface. Keep CORE hosts on `ddp`; CORE has
+no JSON-RPC endpoint. `api_version` is read only by the `jsonrpc` dialect:
+`current` follows whatever the appliance serves, and a pinned value such as
+`v25.10.0` targets one documented API version.
+
+```yaml
+truenas:
+  api_dialect: jsonrpc
+  api_version: current
+```
+
+`max_concurrent_calls` (environment: `TRUENAS_MAX_CONCURRENT_CALLS`) bounds how
+many middleware calls the app keeps in flight against one appliance, across
+every feature, with either dialect. The SCALE default is 8, under the
+middleware's 10-call soft limit; valid values are 1 to 10. The limit is the
+total for the whole app: the main UI, history and Admin services each take a
+fixed share of it (the default 8 gives the main UI 4, history 2 and Admin 2),
+so together they stay within it. A busy reply, or an inventory read that times
+out, makes the app back off; the
+[[TrueNAS CORE Setup|TrueNAS-CORE-Setup]] page explains both and lists the
+share for every value.
+
+The deprecated REST API alert that SCALE 25.10 and newer raise is about
+`/api/v2.0`, which this app has never called. It is unrelated to this setting
+and to either dialect.
+
 ## 2. Add optional SSH enrichment
 
 Use a dedicated `jbodmap` account, SSH key authentication, strict host-key
@@ -54,11 +85,12 @@ ssh:
     - /usr/sbin/zpool status -gP
     - /usr/bin/lsblk -o NAME,TYPE,SIZE,MODEL,SERIAL,TRAN,HCTL
     - /usr/bin/lsscsi -g
-    - sudo -n /usr/bin/sg_ses -p aes /dev/sg27
-    - sudo -n /usr/bin/sg_ses -p aes /dev/sg38
-    - sudo -n /usr/bin/sg_ses -p ec /dev/sg27
-    - sudo -n /usr/bin/sg_ses -p ec /dev/sg38
 ```
+
+Do not add `sg_ses -p aes /dev/sgN` or `-p ec /dev/sgN` lines. The app finds
+the enclosure devices itself on every refresh, and `sg` numbers can change after
+a reboot or disk change, so a saved line can end up reading a disk instead. The
+app skips such lines on SCALE and says so in the refresh warnings.
 
 The app runs `smartctl` on demand for the selected slot, so it does not belong
 in the standing command list. The SSH account still needs the bounded sudo
@@ -66,6 +98,21 @@ rules for the supported `smartctl` forms.
 
 The app also reads `/sys/class/enclosure` without sudo. Those bindings can map
 SATA drives when SES AES pages report one shared SAS address for every bay.
+
+Storage Fabric also discovers SAS transport detail through one fixed
+`/usr/bin/python3 -I -c` sysfs survey as the read-only account. It reads
+`sas_host`, SCSI host board/firmware, `sas_expander`, `sas_port`, `sas_phy`,
+`sas_device` bay/enclosure identifiers and `sas_end_device` block bindings.
+It needs no sudo or SMP utilities, installs nothing, and writes nothing. Do not
+add Python to sudoers or to the standing SSH commands. Restricted command
+gateways must allow only `SAS_TRANSPORT_COMMAND` from
+`app/services/linux_sas_transport_read.py`.
+
+Reads are bounded to 4096 rows, 2048 entries per directory, 32768 directory
+visits, 512 bytes per attribute, 2 MiB for attribute/output bytes and 10 seconds.
+A refused survey keeps the SES-only map and warning; unlinked, `Unknown`,
+missing or denied PHY values stay not read rather than zero. Bay identifiers
+are retained as reported, never used to guess an offset into the SES bay map.
 
 Use the complete generated SCALE policy in
 [[SSH Setup and Sudo|SSH-Setup-and-Sudo]]. It includes bounded rules for
@@ -82,8 +129,8 @@ systems:
   - id: offsite-scale
     label: Offsite SCALE
     enclosure_profiles:
-      "5003048001c1043f": supermicro-ssg-6048r-front-24
-      "500304801e977aff": supermicro-ssg-6048r-rear-12
+      "500304800000b1ff": supermicro-ssg-6048r-front-24
+      "500304800000b2ff": supermicro-ssg-6048r-rear-12
     truenas:
       host: https://scale.example.local
       api_key: ""
@@ -100,10 +147,6 @@ systems:
         - /usr/sbin/zpool status -gP
         - /usr/bin/lsblk -o NAME,TYPE,SIZE,MODEL,SERIAL,TRAN,HCTL
         - /usr/bin/lsscsi -g
-        - sudo -n /usr/bin/sg_ses -p aes /dev/sg27
-        - sudo -n /usr/bin/sg_ses -p aes /dev/sg38
-        - sudo -n /usr/bin/sg_ses -p ec /dev/sg27
-        - sudo -n /usr/bin/sg_ses -p ec /dev/sg38
 ```
 
 A pinned profile preserves the face, tray orientation, and bay labels when

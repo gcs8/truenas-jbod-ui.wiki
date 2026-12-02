@@ -6,7 +6,7 @@ SES, SATADOM, or identify detail.
 
 ## 1. Connect through the API
 
-In the admin sidecar, add one Quantastor system with the shared API or
+In Admin, add one Quantastor system with the shared API or
 management VIP as `truenas.host`:
 
 ```yaml
@@ -34,7 +34,7 @@ This first connection does not verify the appliance certificate. After the UI
 works, [[Advanced Configuration|Advanced-Configuration]] explains how to enable
 verification with the system trust store or a private CA bundle.
 
-Start the admin sidecar when you need the setup form:
+Start Admin when you need the setup form:
 
 ```bash
 docker compose --profile admin up -d enclosure-admin
@@ -45,8 +45,14 @@ docker compose --profile admin up -d enclosure-admin
 Enable SSH only after API inventory works. In the admin UI:
 
 1. Turn on Quantastor HA cluster mode.
-2. Use `Load Nodes From Quantastor API` to load node IDs and labels.
-3. Add a direct SSH host for each hardware node if the API does not return one.
+2. Use `Load Nodes From Quantastor API` to load node IDs, labels and SSH hosts.
+   Each node's SSH host is the address of its own port that has a default
+   gateway, as QuantaStor's port list reports it. That can be a physical port,
+   a bond or a VLAN. Floating alias addresses, such as the grid VIP and HA
+   addresses, are skipped.
+3. Type a direct SSH host for any node the API leaves blank. A host you type
+   takes precedence over the discovered one, so you can also use it to correct an
+   address after a rebuild.
 4. Do not use the shared API or grid-management VIP as an HA node SSH target.
 5. Ignore management-only helper VMs that do not share the enclosure hardware.
 
@@ -78,7 +84,7 @@ to choose node targets. A configured `ha_nodes[*].host` remains the fallback
 when the API does not provide a usable address.
 
 Strict checking does not learn keys on first connection. Preload and verify
-every HA node in the shared derived `known_hosts` file before enabling SSH. Use
+every HA node in the shared `known_hosts` file before enabling SSH. Use
 the ownership-safe procedure in [[SSH Setup and Sudo|SSH-Setup-and-Sudo]]. Keep
 `strict_host_key_checking: true`.
 
