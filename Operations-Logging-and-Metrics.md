@@ -123,6 +123,17 @@ The raw Uvicorn access log is disabled to avoid duplicate records with unnormali
 
 For an unhandled exception, the service writes an `http_request_error` record at `ERROR` immediately before the completion record. This error record contains the stack trace and the same request ID as the `500` response. The completion record remains free of stack traces.
 
+## Inventory refresh waits
+
+Pressing Refresh while a background refresh is running uses its result, even if the appliance read started before the press. Refresh allows the longer of five seconds and the worker's remaining time, but never more than 300 seconds from the first join. This does not extend the worker's publication deadline.
+
+Check `truenas_jbod_ui_inventory_background_snapshot_refreshes_total` alongside the main UI log:
+
+- `outcome="busy", reason="wait-timeout"`: the snapshot worker stopped waiting for a shared source read. The log says `Background snapshot refresh failed (reason=wait-timeout)`. This is not proof of an appliance outage.
+- `outcome="source-unavailable", reason="source-refresh-failed"`: the source worker finished without a bundle. Check the source refresh log for the failure.
+
+History classifies the HTTP response, not these worker labels. An inventory 503 with an integer `Retry-After` remains `source_busy`, including when the joined refresh failed or produced no snapshot. History retries once when the delay is at most five seconds. A timeout waiting for the main UI itself is `source_timeout`.
+
 ## History collection failures
 
 When a background history collection pass fails, the history sidecar logs `History collection pass failed` with `event=history_collection_failed` and these fields:
@@ -182,7 +193,7 @@ HISTORY_REFRESH_TOKEN=<a long random string>
 HISTORY_PUBLIC_ORIGIN=http://your-docker-host:8081
 ```
 
-Recreate the service with `docker compose --profile history up -d`. Prometheus
+Recreate the service with `docker compose up -d`. Prometheus
 scrapes `/metrics` without the token; the token authenticates refresh requests.
 
 Binding a service to `0.0.0.0` makes it reachable on every available interface unless host or network controls restrict it. Review that exposure before enabling the setting.
@@ -196,6 +207,7 @@ Exported metrics include:
 - TrueNAS middleware call limits and calls in flight
 - admin backup inspection and import counts and duration
 - scheduled-backup status metrics
+- locate-light retired-generation filter saturation rotations
 
 Disable all metrics endpoints with:
 
@@ -223,7 +235,7 @@ Allowed `operation` values: `inspect`, `import`, or `unknown`. Allowed `outcome`
 | `truenas_jbod_ui_backup_7z_deadline_seconds` | `operation` | Deadline, in seconds, applied to the latest portable 7z create step in this process |
 | `truenas_jbod_ui_backup_7z_input_bytes` | `operation` | Staged input bytes of that 7z create step |
 
-The 7z create deadline is 600 seconds or the staged input divided by 512 KiB/s, whichever is longer, capped at 4 hours. The only `operation` value is `create`. A process that does not serve `/metrics`, such as the scheduled backup job, logs the same values in its `Portable 7z create deadline` line instead.
+The 7z create deadline is 600 seconds or the staged input divided by 512 KiB/s, whichever is longer, with no fixed upper limit. The only `operation` value is `create`. A process that does not serve `/metrics`, such as the scheduled backup job, logs the same values in its `Portable 7z create deadline` line instead.
 
 Request IDs never become metric labels. Metric labels also omit paths, archive names, system identifiers, credentials, request content, and exception messages.
 
@@ -261,6 +273,26 @@ the limits add up to the budget.
 - `OPTIONS`
 
 Every other method becomes `other`. The route label is the matched route template or `unmatched`. Completion logs use the same bounded method value.
+
+### Locate-light retired-generation filter
+
+The main UI keeps retired crawler lease generations in exact per-bay sets and a
+2 MiB boot-local Bloom filter with four keyed bit positions per generation. A
+fresh `ISSUE` can be refused by a Bloom collision, but the filter never
+authorizes `IDENTIFY` or `CLEAR`. Before the filter rotates, its calculated
+false-positive ceiling is one in 1,000,000: the set-bit share to the fourth
+power stays below `0.000001`.
+
+`truenas_jbod_ui_led_retired_generation_filter_saturations_total` has no
+labels. It increments whenever the filter reaches that ceiling and rotates; the
+same fail-closed rotation occurs if its bounded per-bay floor index exceeds
+4,096 targets. Rotation clears the filter bits, but every bay represented in
+the old filter enters a monotonic per-bay floor. Fresh generations for that bay
+then fail closed until the next application boot epoch; active matching cleanup
+may still finish. This bounded, conservative floor means rotation never reopens
+a retired generation. A new application process creates both a new filter and a
+new boot epoch, so delayed `IDENTIFY` calls from the previous process remain
+refused.
 
 ### History health metrics
 
