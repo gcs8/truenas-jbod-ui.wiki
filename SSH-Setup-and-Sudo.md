@@ -42,9 +42,16 @@ host; the app does not change it.
 By default the known-hosts location is derived from the runtime layout. Inside
 the default container layout the derived file is `/app/data/known_hosts`. To
 keep pinned keys in a host bind mount instead, set `ssh.known_hosts_path` (top
-level or per system) or `SSH_KNOWN_HOSTS_PATH`; the folder must exist and be
-writable by the app user, or the UI reports it at startup. The examples below
-use the default `data/known_hosts`; substitute your host path if you set one.
+level or per system) or `SSH_KNOWN_HOSTS_PATH`. The folder must exist. The
+examples below use `data/known_hosts`; substitute your host path if you set one.
+
+If every enabled SSH system using the file checks host keys strictly, the UI
+can mount the trust folder read-only. The file must exist before mounting the
+folder read-only, even if it is empty. Give Admin write access to the folder
+to save verified keys with **Trust this host key**. If any enabled SSH system
+using that file automatically pins new keys, the UI needs write access too.
+Otherwise it warns and `/healthz` reports `degraded` even though existing keys
+can still be checked.
 
 Strict checking rejects an unknown key, so preload and verify every SSH target
 before enabling the system. Get each fingerprint through a trusted channel, then
@@ -235,7 +242,21 @@ setup to generate exact per-device rules. The preview cannot see the host's
 devices. **Re-run setup after adding or replacing disks** or changing device
 paths on each affected node. Identify grants use the slot numbers reported by
 `sg_ses -p aes`. If no SES slots are found, setup installs read-only access
-instead. Exact mode refuses an empty device list or more than 4096 rules.
+instead. Exact mode grants SMART only for installed `smartctl` binaries. It
+refuses an empty device list or more than 4096 rules.
+
+On QuantaStor, the SSH reader uses sysfs without sudo to find the physical
+`sd` disk under a multipath map. It checks the map WWID against the disk's
+SCSI ID or logical unit ID, and uses the first running path in name order
+when several exist. An encrypted disk must have exactly one underlying
+multipath map. Setup adds no grants for mapper numbers or aliases, so
+renumbering a map alone does not require new rules. Rerun setup on each node
+after upgrading sudo or changing physical disk paths or `smartctl` locations.
+
+**Remove other sudo grants for this user** accepts single-user identify-light
+commands with options such as `--set=ident` or `--set\=ident`. Setup explains
+why it left a file for manual review. Unsafe command names are matched to
+possible source files, not proven origins: `sudo -l` does not supply filenames.
 
 The single write opt-in adds only identify-light and TrueNAS disk-inventory
 commands; upgrading does not change a policy already installed on a host. Do
